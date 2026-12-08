@@ -1,8 +1,56 @@
 # client page template
 
-Every release page under `client/teemoon-ios/` and `client/teemoon-android/` follows this order. The top of the page is for someone who uses the app. The bottom is for someone who wants to check the work. Nothing is removed from the evidence to make the top shorter.
+Every release under `client/teemoon-ios/` and `client/teemoon-android/` has two files:
 
-## Order
+- `<tag>-<first 7 of the commit>.md` is the **reader page**. It is short and is written to be read on a phone: the verdict, a facts list, and each finding as a short list. It has no tables. Its path never changes, so links to a release keep working.
+- `<tag>-<first 7 of the commit>.evidence.md` is the **evidence file**. It is the full record: the summary, the plain-terms findings and all the technical evidence, in the order given under "Order of the record" below.
+
+Nothing is removed from the record to make the reader page shorter. The reader page is cut from the record by a tool and adds no claim of its own.
+
+## The reader page
+
+```
+# teemoon for iPhone <version>            (or: teemoon for Android <version>)
+
+## verdict: <CLASS>
+the rest of the record's verdict sentence, word for word
+
+- Keys and messages / Open issues / Minor notes / Raised in dated addenda
+- Commit: <short> (in full: commit `<full 40-character commit>`) / Build / Not done
+
+## Keys and messages      "Nothing found." when the record says so, then the record's own sentences
+## Open issues            one ### per open finding: severity and a short title, then
+                          What can happen / When / Does it affect you? / Fix / [Evidence](…evidence.md#…)
+## Other checks           the minor notes, one short list each
+## Fixed since <version>  what the record lists as fixed
+## Addenda                one entry per dated addendum: date, severity, one line, evidence link
+## Evidence and review    a link to the evidence file and its main sections, and the `reviewed …` lines
+```
+
+Do not write the reader page by hand. Write the record, then run:
+
+```
+python3 tools/split_page.py --ref <commit that holds the record at the page's path> client/teemoon-ios/<page>.md
+python3 tools/check_split.py --ref <the same commit> client/teemoon-ios/<page>.md
+```
+
+`split_page.py` replaces the page with the reader page and writes the evidence file beside it. `check_split.py` must print `ok` for the page: every line of the record is in the evidence file, every evidence link resolves, the reader page has no table, no long line and no long heading, and every sentence on it is found word for word in the record.
+
+After the split the evidence file is the record. An addendum or a correction is made in the evidence file; `python3 tools/split_page.py --from-evidence <page>` then rebuilds the reader page from it.
+
+What the tool takes from the record, so the record must have it:
+
+- the `## verdict: ` line: the class token, then ` — `, then the sentence;
+- `## Summary` with the three bold paragraphs, and `### Is my data safe?`;
+- `## What was found, in plain terms`: one `###` per finding, its heading ending in brackets with the severity and the status, as in `(low severity, accepted)`; a fixed finding's heading starts with `Fixed:`; the minor notes are one `###` with a table;
+- the technical `### Findings`, one `###` per finding in the same order as the plain-terms findings, each heading starting with `MEDIUM`, `LOW`, `INFO` or `FIXED`, so that each plain-terms finding gets a link to its evidence;
+- each dated addendum under a heading that starts with `Addendum` and holds its date.
+
+A page with no plain-terms section (1.0.0 to 1.0.6) gets a reader page with the verdict, the facts list and the finding titles with their evidence links only. Nothing is written for it.
+
+## Order of the record (the evidence file)
+
+The top of the record is for someone who uses the app, and it is what the reader page is cut from. The bottom is for someone who wants to check the work.
 
 ```
 # <repo> @ <tag> (<full 40-character commit>) — <version> (<build>)
@@ -43,12 +91,14 @@ not traced · controls · verdict · mutation checks · runtime
 
 ## Rules that keep the tools working
 
-- The `## verdict: ` line stays directly under the title. `tools/client_drift.py` reads it.
-- The identity table writes the pinned commit as: commit, a space, then the 40 characters in backticks, with no bold. `tools/client_drift.py` reads the first such match on the page, so nothing above the identity table may use that form for another commit.
-- The file name is `<tag>-<first 7 of the commit>.md`.
+- The `## verdict: ` line stays directly under the title, in the record and on the reader page. `tools/client_drift.py` reads it from the reader page.
+- The identity table writes the pinned commit as: commit, a space, then the 40 characters in backticks, with no bold. The reader page's facts list repeats it in that form, and `tools/client_drift.py` reads the first such match on the reader page, so nothing above the identity table may use that form for another commit.
+- The file names are `<tag>-<first 7 of the commit>.md` and `<tag>-<first 7 of the commit>.evidence.md`. `tools/client_drift.py` reads only the first.
+- A link to a heading inside a release goes to the evidence file (`….evidence.md#…`); a link to the release goes to the reader page.
+- Headings in the evidence file are not reworded after publication: the reader page and other pages link to their anchors.
 
 ## Before publishing
 
 - `git ls-remote` the public repository and require the tag to peel to the audited commit. Record the check in the identity row.
-- Check line counts after any scripted edit.
+- Check line counts after any scripted edit, and run `python3 tools/check_split.py --all`.
 - Publish only on the maintainer's own word.

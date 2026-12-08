@@ -76,7 +76,7 @@ A renderer is a network client that nobody aimed at the network.
 - [ ] The vendored markdown renderer's **attachment / image loader**: what it
       defaults to, which `URLSession` it uses, and whether it runs on render
       with no tap. At 1.0 pre-publish it defaulted to a URL-fetching image
-      loader reached by every transcript path — the [HIGH on the 1.0 page](teemoon-ios/v1.0.0-2d9e206.md#the-one-finding).
+      loader reached by every transcript path — the [HIGH on the 1.0 page](teemoon-ios/v1.0.0-2d9e206.evidence.md#the-one-finding-fixed-before-publish).
 - [ ] The fix has **two layers** and both must hold on every hosting root,
       streaming included: the `imageURL` strip in the single shared parser, and
       the non-fetching loader installed beside the transcript styling. Confirm
