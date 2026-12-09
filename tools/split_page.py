@@ -7,7 +7,8 @@
 The ORIGINAL page is always read from git (default ref: origin/main), so a
 re-run gives the same two files however often it is run. Where the page is
 already split at that ref, the original is its evidence file without the two
-lines the split added. `--from-evidence` reads the evidence file in the
+lines the split added. A page that the ref does not hold yet (a new release
+on a work branch) is read the same way from HEAD. `--from-evidence` reads the evidence file in the
 working tree instead, to rebuild a reader page after the record was edited
 (an addendum, say):
 
@@ -27,6 +28,30 @@ Two kinds of page:
   record  the page has no plain-terms section (1.0.0 to 1.0.6). The reader
           page gives the verdict, the facts list and the finding titles with
           their evidence links, and says "Details are in the evidence file."
+
+A plain page from 1.2.0 on opens its plain-terms section with
+"### Keys and messages" and groups its technical findings under "####"
+headings (CORE, EDGE, OUTSIDE), each defined in the opening sentence of
+"### Findings" as `NAME (what it asks)`. For such a page "## Keys and
+messages" is that subsection, word for word, then the "### Is my data
+safe?" paragraph; each open finding is placed by
+the group its finding heading stands under: "## Open issues" for every group
+but OUTSIDE, "## Other checks" for OUTSIDE, ahead of the minor notes. The
+line above each group is the record's own definition of it.
+
+A published record is corrected only by dated addenda. Where the evidence
+file in the working tree is the record at the ref plus such a correction
+(`accepted_changes`: text appended under "## Addendum YYYY-MM-DD — …"
+headings, and a clause "; see the addendum of YYYY-MM-DD" appended to the
+verdict line), that working-tree record is the original, so a re-run keeps
+it. Any other difference stops the run. A file is written only when its
+content changes.
+
+A plain page whose verdict line carries that pointer clause gets the facts
+line "Keys and messages: see the addendum of YYYY-MM-DD", linked to the
+addendum's heading, in place of "nothing found", and under "## Keys and
+messages" the line "See the addendum of YYYY-MM-DD.", linked the same way,
+in place of the tool's own "Nothing found."; the record's sentences follow.
 
 The one change made to the original text in the evidence file: a link from
 one client page to an anchor in another (`](v1.0.2-21d534e.md#findings)`) is
@@ -68,7 +93,12 @@ TITLE_OVERRIDES = {
 # that holds it, by page and by the start of the plain-terms heading.
 EVIDENCE_OVERRIDES = {
     ("client/teemoon-ios/v1.1.1-fbadfad.md", "Fixed before release"): "Build 64 findings: status at this commit",
+    ("client/teemoon-ios/v1.2.0-f9bf41e.md", "Fixed: smaller items from 1.1.1"): "Status of the 1.1.1 findings and addenda",
 }
+ADDENDUM_HEAD_RE = re.compile(r"^## Addendum (\d{4}-\d{2}-\d{2}) — \S")
+POINTER_RE = re.compile(r"; see the addendum of (\d{4}-\d{2}-\d{2})\b")
+KEYS_ITEM = "Keys and messages"     # the first plain-terms subsection from 1.2.0 on; never an issue
+OUTSIDE_GROUP = "OUTSIDE"           # the finding group whose open findings go under "Other checks"
 
 
 # ---------------------------------------------------------------- git, names
@@ -78,17 +108,28 @@ def git_show(ref, path):
                           check=True, capture_output=True, text=True).stdout
 
 
+def has(ref, path):
+    return not subprocess.run(["git", "-C", REPO_ROOT, "cat-file", "-e", f"{ref}:{path}"], capture_output=True).returncode
+
+
+def source_ref(ref, path):
+    """`ref`, or HEAD for a page that `ref` does not hold yet (a new release on a work branch)."""
+    return ref if has(ref, path) else "HEAD"
+
+
 def list_pages(ref):
-    """Release pages under the two client folders at `ref` (never evidence files)."""
+    """Release pages under the two client folders at `ref`, and those only HEAD has yet (never evidence files)."""
     out = []
     for d in PAGE_DIRS:
-        names = subprocess.run(["git", "-C", REPO_ROOT, "ls-tree", "--name-only", f"{ref}:{d}"],
-                               check=True, capture_output=True, text=True).stdout.split("\n")
+        names = set()
+        for r in (ref, "HEAD"):
+            names |= set(subprocess.run(["git", "-C", REPO_ROOT, "ls-tree", "--name-only", f"{r}:{d}"],
+                                        capture_output=True, text=True).stdout.split("\n"))
         out += [f"{d}/{n}" for n in sorted(names) if PAGE_RE.match(n)]
     return out
 
 
-def original_text(ref, path, all_pages, from_evidence=False):
+def original_text(ref, path, all_pages, from_evidence=False, published_only=False):
     """The full record of a page: the page as it was before the split.
 
     Before a page is split that is the page itself at `ref`. Once it has been
@@ -96,18 +137,101 @@ def original_text(ref, path, all_pages, from_evidence=False):
     with --from-evidence) without the two first lines the split added.
     """
     epath = evidence_path(path)
+    ref = source_ref(ref, path)
     if from_evidence:
         with open(os.path.join(REPO_ROOT, epath)) as f:
             text = f.read()
-    elif subprocess.run(["git", "-C", REPO_ROOT, "cat-file", "-e", f"{ref}:{epath}"], capture_output=True).returncode:
+    elif not has(ref, epath):
         return git_show(ref, path)
     else:
         text = git_show(ref, epath)
+        if not published_only and os.path.exists(os.path.join(REPO_ROOT, epath)):
+            # The record in the working tree, where it is the published one plus dated addenda.
+            published = record_of(epath, text, all_pages)
+            with open(os.path.join(REPO_ROOT, epath)) as f:
+                working = record_of(epath, f.read(), all_pages)
+            if working != published:
+                _, problems = accepted_changes(published, working)
+                if problems:
+                    sys.exit(f"{epath}: differs from {ref} by more than a dated addendum ({problems[0]}); "
+                             "restore it, or pass --from-evidence")
+                return working
+            return published
+    return record_of(epath, text, all_pages)
+
+
+def record_of(epath, text, all_pages):
+    """An evidence file's text as the record was written: without the two first lines and the link repoints."""
     m = re.match(r"^# Evidence: [^\n]*\n\n\[Back to the reader page\]\([^)\n]*\)\n\n", text)
     if not m:
         sys.exit(f"{epath}: does not start with the two evidence lines")
     names = "|".join(re.escape(os.path.basename(p)[:-3]) for p in all_pages)
     return re.sub(rf"\]\(((?:[^)\s#]*/)?)({names})\.evidence\.md#", r"](\1\2.md#", text[m.end():])
+
+
+def verdict_line(text):
+    m = re.search(r"^## verdict:.*$", text, re.M)
+    return m.group(0) if m else ""
+
+
+def verdict_pointer(text):
+    """The date of the last "; see the addendum of YYYY-MM-DD" clause on the verdict line, or None."""
+    dates = POINTER_RE.findall(verdict_line(text))
+    return dates[-1] if dates else None
+
+
+def accepted_changes(published, working):
+    """How a record may differ from its published text: by dated addenda only.
+
+    Returns (what was accepted, problems). Accepted: text appended after the published record's last
+    line that begins with a "## Addendum YYYY-MM-DD — …" heading and has no other heading of level 1
+    or 2; and a verdict line that is the published line plus a clause appended at its end beginning
+    "; see the addendum of YYYY-MM-DD", the date being that of an addendum heading in the record.
+    """
+    accepted, problems = [], []
+    pl, wl = published.split("\n"), working.split("\n")
+    pv, wv = verdict_line(published), verdict_line(working)
+    if pv and wv != pv:
+        k = pl.index(pv)
+        tokens = [re.match(r"^## verdict: ([A-Z][A-Z-]*)(?![\w-])", v) for v in (pv, wv)]
+        m = POINTER_RE.match(wv[len(pv):]) if wv.startswith(pv) else None
+        dates = {d for line in wl if re.match(r"^#{2,3} Addendum\b", line) for d in re.findall(r"\d{4}-\d{2}-\d{2}", line)}
+        if wl[k:k + 1] != [wv]:
+            problems.append("the verdict line is not where the published one is")
+        elif not all(tokens) or tokens[0].group(1) != tokens[1].group(1):
+            problems.append("the verdict line's class token is changed")
+        elif not m:
+            problems.append('the verdict line is not the published line plus a clause appended at its end '
+                            'that begins "; see the addendum of YYYY-MM-DD"')
+        elif m.group(1) not in dates:
+            problems.append(f"the verdict line points to an addendum of {m.group(1)}; "
+                            "the record has no addendum heading of that date")
+        else:
+            accepted.append(f"verdict pointer added (see the addendum of {m.group(1)})")
+        if wl[k:k + 1] == [wv]:
+            wl[k] = pv                               # the rest is compared with the verdict line set aside
+            working = "\n".join(wl)
+    if not working.startswith(published) or not published.endswith("\n"):
+        n = next((k for k, (x, y) in enumerate(zip(pl, wl), 1) if x != y), min(len(pl), len(wl)))
+        problems.append(f"the published text is changed at line {n} of the record")
+        return accepted, problems
+    tail = working[len(published):].strip("\n")
+    if tail:
+        lines, fence, heads = tail.split("\n"), False, []
+        for line in lines:
+            if line.lstrip().startswith("```"):
+                fence = not fence
+            elif not fence and re.match(r"^#{1,2} ", line):
+                heads.append(line)
+        other = [h for h in heads if not ADDENDUM_HEAD_RE.match(h)]
+        if not ADDENDUM_HEAD_RE.match(lines[0]):
+            problems.append(f'the appended text does not begin with a "## Addendum YYYY-MM-DD — …" heading: {lines[0][:50]}')
+        elif other:
+            problems.append(f"an appended heading is not an addendum heading: {other[0][:50]}")
+        else:
+            dates = ", ".join(ADDENDUM_HEAD_RE.match(h).group(1) for h in heads)
+            accepted.insert(0, f"addendum {dates} appended: {len(lines)} lines")
+    return accepted, problems
 
 
 def evidence_path(path):
@@ -534,7 +658,8 @@ def plain_items(page):
         name, status = (m.group(1), m.group(2)) if m else (t, "")
         sev = re.search(r"\b(high|medium|low) severity", status)
         blocks = paragraphs(body)
-        kind = ("notes" if any(k == "table" for k, _ in blocks)
+        kind = ("keys" if t == KEYS_ITEM and not items
+                else "notes" if any(k == "table" for k, _ in blocks)
                 else "fixed" if name.startswith("Fixed") else "open")
         items.append({"name": name, "status": status, "severity": sev.group(1).upper() if sev else None,
                       "kind": kind, "blocks": blocks, "heading": t})
@@ -547,10 +672,10 @@ def match_evidence(page, items, findings):
     infos = [f for f in findings if f["severity"] == "INFO" and not f["fixed"]]
     for it in items:
         it["target"] = None
-        if it["kind"] == "notes":
+        if it["kind"] in ("notes", "keys"):
             continue
         for key, heading in EVIDENCE_OVERRIDES.items():
-            if key[0] == page.path and it["name"].startswith(key[1]):
+            if key[0] == page.path and (it["name"].startswith(key[1]) or it["heading"] == key[1]):
                 it["target"] = next(i for i, _, t in page.heads if t == heading)
         if it["target"] is not None or not it["severity"]:
             continue
@@ -560,6 +685,29 @@ def match_evidence(page, items, findings):
                 it["target"], ptr = f["index"], k + 1
                 break
     return infos
+
+
+def finding_groups(page):
+    """The record's own grouping of its findings (1.2.0 on): {finding heading line: (group, its definition)}.
+
+    A group is a `####` heading among the finding headings under "### Findings". Its definition is cut
+    from the section's opening text, where each group is written as `NAME (what it asks)`.
+    """
+    fpos = page.find("Findings", 3)
+    if fpos is None:
+        return {}
+    start = page.heads[fpos][0]
+    intro = " ".join(page.lines[start + 1:page.heads[fpos + 1][0]]) if fpos + 1 < len(page.heads) else ""
+    out, group = {}, None
+    for i, level, t in page.heads[fpos + 1:]:
+        if level == 4:
+            m = re.search(rf"\b{re.escape(t)} \(([^()]*)\)", intro)
+            group = (t, m.group(1) if m else None)
+        elif level <= 3 and not FINDING_RE.match(t):
+            break
+        elif group:
+            out[i] = group
+    return out
 
 
 def labelled_list(items, indent=""):
@@ -594,12 +742,20 @@ def build_plain(page, findings, addenda):
     open_ = [it for it in items if it["kind"] == "open"]
     fixed = [it for it in items if it["kind"] == "fixed"]
     notes = next((it for it in items if it["kind"] == "notes"), None)
+    keys = next((it for it in items if it["kind"] == "keys"), None)
+    groups = finding_groups(page) if keys else {}
+    outside = [it for it in open_ if groups.get(it["target"], ("",))[0] == OUTSIDE_GROUP]
     rows = [cells(r) for r in notes["blocks"][[k for k, _ in notes["blocks"]].index("table")][1][2:]] if notes else []
     found_first = re.split(r"(?<=[.])\s+(?=[A-Z])", summary["What was found"])[0]
     nothing = bool(re.match(r"^No (API key and no message was found|way was found for the app to pass)", found_first))
 
     out = [f"# {page.ident['title']}", ""] + verdict_block(page)
-    if nothing:
+    pointer = verdict_pointer(page.text)
+    if pointer:
+        # The verdict now points to a later addendum, so "nothing found" no longer stands by itself.
+        target = [a["index"] for a in addenda if a["date"] == pointer and a["line"] is not None][-1]
+        out.append(f"- **Keys and messages:** [see the addendum of {pointer}]({page.link(target)})")
+    elif nothing:
         out.append("- **Keys and messages:** nothing found")
     out.append(f"- **Open issues:** {count_words([it['severity'] for it in open_]) or 'none listed'}")
     if rows:
@@ -607,28 +763,52 @@ def build_plain(page, findings, addenda):
     out += common_facts(page, addenda)
     out += labelled("Not done:", summary["What was not checked"])
     out += ["", "## Keys and messages", ""]
-    if nothing:
-        out += ["Nothing found.", ""]
-    out += [found_first, ""]
-    for kind, block in safe:
-        for c in chunks(block):
-            out += [c, ""]
+    if pointer:                                     # in place of the tool's own "Nothing found."
+        out += [f"[See the addendum of {pointer}]({page.link(target)}).", ""]
+    if keys:
+        for kind, block in keys["blocks"]:
+            out += labelled_list(block) + [""] if kind == "list" else [x for c in chunks(block) for x in (c, "")]
+        for kind, block in safe:                    # "Is my data safe?": whose review this is
+            for c in chunks(block):
+                out += [c, ""]
+    else:
+        if nothing and not pointer:
+            out += ["Nothing found.", ""]
+        out += [found_first, ""]
+        for kind, block in safe:
+            for c in chunks(block):
+                out += [c, ""]
 
-    out += ["## Open issues", ""]
-    for it in open_:
+    def open_entries(its):
+        shown = None
+        for it in its:
+            group = groups.get(it["target"])
+            if group and group != shown and group[1]:
+                out.extend([cap(group[1]), ""])      # the record's own words for this group of findings
+            shown = group
+            open_entry(it)
+
+    def open_entry(it):
         word = SEVERITY_WORD.get(it["severity"], "Issue")
         name = re.sub(r"^The one to know about: ", "", it["name"])
-        out += [f"### {word}: {cut_title(name)}", ""]
+        out.extend([f"### {word}: {cut_title(name)}", ""])
         if it["status"]:
             out.append(f"- **Severity and status:** {it['status']}")
         for kind, block in it["blocks"]:
-            out += labelled_list(block) if kind == "list" else [f"- {c}" for c in chunks(block)]
+            out.extend(labelled_list(block) if kind == "list" else [f"- {c}" for c in chunks(block)])
         if it["target"] is not None:
             out.append(f"- [Evidence]({page.link(it['target'])})")
         out.append("")
 
-    if notes:
+    out += ["## Open issues", ""]
+    open_entries([it for it in open_ if it not in outside])
+
+    if notes or outside:
         out += ["## Other checks", ""]
+        open_entries(outside)
+    if notes:
+        if outside:
+            out += ["### Minor notes", ""]
         blocks = notes["blocks"]
         t = [k for k, _ in blocks].index("table")
         for kind, block in blocks[:t]:
@@ -720,10 +900,13 @@ def main():
         ap.error("name a page or pass --all")
     for path in targets:
         if path not in all_pages:
-            sys.exit(f"{path}: not a release page at {args.ref}")
+            sys.exit(f"{path}: not a release page at {args.ref} or HEAD")
         reader, evidence, kind = convert(path, args.ref, all_pages, args.from_evidence)
         for p, body in ((path, reader), (evidence_path(path), evidence)):
-            with open(os.path.join(REPO_ROOT, p), "w") as f:
+            full = os.path.join(REPO_ROOT, p)
+            if os.path.exists(full) and open(full).read() == body:
+                continue                             # unchanged: not rewritten
+            with open(full, "w") as f:
                 f.write(body)
         print(f"{path}: {kind}; reader {reader.count(chr(10))} lines, evidence {evidence.count(chr(10))} lines")
 

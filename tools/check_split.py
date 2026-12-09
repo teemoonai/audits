@@ -6,7 +6,8 @@
 
 Per page, against the ORIGINAL page read from git (default ref: origin/main;
 where the page is already split at that ref, the original is its evidence
-file there without the two lines the split added):
+file there without the two lines the split added; a page the ref does not
+hold yet is read the same way from HEAD, and a note says so):
 
   (a) evidence   every non-blank line of the original is in the evidence
                  file, in the original order, and the file is the original
@@ -30,6 +31,39 @@ file there without the two lines the split added):
                  aside). Nothing else passes.
   (f) tools      tools/client_drift.py still reads the same commit and
                  class from the reader page as from the original.
+  (h) addenda    a published record is corrected only by dated addenda. The
+                 record in the working tree may differ from the one at the
+                 ref in two ways, and anything else fails: text appended
+                 after its last line that begins with a heading
+                 "## Addendum YYYY-MM-DD — …", every later appended heading
+                 of level 1 or 2 being such a heading too; and a verdict
+                 line that is the published line plus a clause appended at
+                 its end beginning "; see the addendum of YYYY-MM-DD", the
+                 date being that of an addendum heading in the record, the
+                 class token unchanged. What is accepted is printed as a
+                 note, and checks (a) to (g) then read the working-tree
+                 record. On a plain page a pointer in the verdict requires
+                 the facts line "Keys and messages: see the addendum of
+                 <that date>", linked to that addendum's heading; without a
+                 pointer that line is not allowed. The same pairing holds
+                 under "## Keys and messages": with a pointer, the line
+                 "See the addendum of <that date>." linked to the addendum,
+                 and no "Nothing found." of the tool's own. The rule is
+                 `accepted_changes` in tools/split_page.py, which the
+                 splitter applies too. Server pages are not covered: there
+                 the record must equal the ref's byte for byte, because the
+                 verdict line and the finding headings are what index.json
+                 serves to the apps.
+  (g) groups     only where the original's plain-terms section opens with
+                 "### Keys and messages" (1.2.0 on): that subsection is no
+                 issue on the reader page and "## Keys and messages" holds
+                 its text, then the whole "### Is my data safe?" paragraph
+                 where the original has one, and nothing else; every finding under "## Open
+                 issues" or "## Other checks" links to a finding heading,
+                 stands in the section its group in the original puts it in
+                 (OUTSIDE under "Other checks", any other group under "Open
+                 issues"), and the line above each group is the original's
+                 own definition of that group.
 
 A SERVER page (under images/, manifests/ or os/, split by
 tools/split_server_page.py) is checked by the same letters, with (f) the
@@ -71,6 +105,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import json  # noqa: E402
 import index_page  # noqa: E402
+import split_page  # noqa: E402
 import split_server_page as ssp  # noqa: E402
 from index_page import slug as index_slug  # noqa: E402
 
@@ -79,9 +114,11 @@ PAGE_DIRS = ("client/teemoon-ios", "client/teemoon-android")
 PAGE_RE = re.compile(r"^(?:(tf)-|v)(\d+\.\d+\.\d+)(?:-(\d+))?-([0-9a-f]{7,})\.md$")
 COUNTS = r"\d+ (?:critical|high|medium|low)(?:, \d+ (?:high|medium|low))*"
 SEV = r"(?:Critical|High|Medium|Low|Minor note|Fixed|Issue)"
+KEYS_ITEM, OUTSIDE_GROUP = "Keys and messages", "OUTSIDE"
 SECTION_HEADINGS = {"Keys and messages", "Open issues", "Other checks", "Fixed", "Addenda", "Evidence and review"}
 FIXED_LABELS = {"What can happen:", "When:", "Does it affect you?", "Fix:", "Severity and status:",
                 "Status as recorded:", "Not done:"}
+POINTER_LINE = re.compile(r"\[See the addendum of (\d{4}-\d{2}-\d{2})\]\(([^)#\s]*)#([^)\s]*)\)\.")
 LINK = re.compile(r"\[([^\]]*)\]\(([^)\s]*)\)")
 
 
@@ -90,19 +127,31 @@ def git_show(ref, path):
                           check=True, capture_output=True, text=True).stdout
 
 
+def has(ref, path):
+    return not subprocess.run(["git", "-C", REPO_ROOT, "cat-file", "-e", f"{ref}:{path}"], capture_output=True).returncode
+
+
 def list_pages(ref):
+    """Release pages at `ref`, and those only HEAD has yet (a new release on a work branch)."""
     out = []
     for d in PAGE_DIRS:
-        names = subprocess.run(["git", "-C", REPO_ROOT, "ls-tree", "--name-only", f"{ref}:{d}"],
-                               check=True, capture_output=True, text=True).stdout.split("\n")
+        names = set()
+        for r in (ref, "HEAD"):
+            names |= set(subprocess.run(["git", "-C", REPO_ROOT, "ls-tree", "--name-only", f"{r}:{d}"],
+                                        capture_output=True, text=True).stdout.split("\n"))
         out += [f"{d}/{n}" for n in sorted(names) if PAGE_RE.match(n)]
     return out
 
 
 def original_text(ref, path, all_pages):
-    """The page before the split: itself at `ref`, or, once split there, its evidence file without the two added lines."""
+    """The published page before the split: itself at `ref`, or, once split there, its evidence file without the two
+    added lines. Never the working tree: check_page applies the addendum rule to what differs.
+
+    A page that `ref` does not hold yet is read the same way from HEAD."""
     epath = path[:-3] + ".evidence.md"
-    if subprocess.run(["git", "-C", REPO_ROOT, "cat-file", "-e", f"{ref}:{epath}"], capture_output=True).returncode:
+    if not has(ref, path):
+        ref = "HEAD"
+    if not has(ref, epath):
         return git_show(ref, path)
     text = git_show(ref, epath)
     m = re.match(r"^# Evidence: [^\n]*\n\n\[Back to the reader page\]\([^)\n]*\)\n\n", text)
@@ -157,6 +206,10 @@ def check_wording(reader, original, path, title, problems):
         text = re.sub(r" …$", "", text.strip())
         return not text or norm(text) in hay
 
+    grouped = bool(keys_subsection(original))
+    pointer = split_page.verdict_pointer(original)
+    plain = bool(re.search(r"^## Summary$", original, re.M) and re.search(r"^## What was found, in plain terms$", original, re.M))
+    keys_fact, keys_line = [], []
     codes = {"Critical": "CRITICAL", "High": "HIGH", "Medium": "MEDIUM", "Low": "LOW", "Minor note": "INFO"}
     heads = [h for h in original.split("\n") if h.startswith("#")]
 
@@ -184,6 +237,8 @@ def check_wording(reader, original, path, title, problems):
             elif level == "##":
                 m = re.match(r"^Fixed since (\d+\.\d+(?:\.\d+)?)$", text)
                 ok = text in SECTION_HEADINGS or bool(m and f"in {m.group(1)})" in original)
+            elif text == "Minor notes":
+                ok = grouped                                # the notes under "Other checks" after its findings
             else:
                 m = re.match(rf"^({SEV}): (.*)$", text)
                 ok = bool(m) and severity_ok(m.group(1), m.group(2))
@@ -191,7 +246,16 @@ def check_wording(reader, original, path, title, problems):
                 bad(n, s, "heading is not structural and not cut from the original")
             continue
         s = re.sub(r"^(?:- |\d+\. )", "", s)
+        m = POINTER_LINE.fullmatch(s)
+        if m:                                               # under "## Keys and messages", with the verdict's pointer only
+            if not (plain and m.group(1) == pointer and m.group(2) == ev
+                    and m.group(3) in addendum_anchors(original, title, pointer)):
+                bad(n, s, "no such pointer in the verdict, or the link is not that addendum's heading")
+            keys_line.append(n)
+            continue
         if s in ("Nothing found.",):
+            if plain and pointer and not grouped:
+                bad(n, s, f"the verdict points to the addendum of {pointer}")
             if not re.search(r"No API key and no message was found|No way was found for the app to pass", original):
                 bad(n, s, "the original does not say so")
             continue
@@ -209,8 +273,15 @@ def check_wording(reader, original, path, title, problems):
             continue
         label, value = m.groups()
         if label == "Keys and messages:":
-            ok = value == "see the verdict above" or (value == "nothing found" and bool(re.search(
-                r"No API key and no message was found|No way was found for the app to pass", original)))
+            m2 = re.fullmatch(r"\[see the addendum of (\d{4}-\d{2}-\d{2})\]\(([^)#\s]*)#([^)\s]*)\)", value)
+            if m2:                                          # only with the verdict's pointer, to that addendum's heading
+                ok = plain and m2.group(1) == pointer and m2.group(2) == ev and m2.group(3) in addendum_anchors(
+                    original, title, pointer)
+            else:
+                ok = not (plain and pointer) and (value == "see the verdict above" or (
+                    value == "nothing found" and bool(re.search(
+                        r"No API key and no message was found|No way was found for the app to pass", original))))
+            keys_fact.append(n)
         elif label == "Open issues:":
             ok = bool(re.fullmatch(COUNTS + r"|none listed|see \[Findings\]\([^)]*\)(, \[Findings\]\([^)]*\))*", value))
         elif label in ("Minor notes:", "Fixed:"):
@@ -236,12 +307,135 @@ def check_wording(reader, original, path, title, problems):
             ok = False
         if not ok:
             bad(n, raw.strip(), "label or its text is not allowed")
+    if plain and pointer and not keys_line:
+        problems.append(f"(e) the verdict points to the addendum of {pointer}; \"## Keys and messages\" has no "
+                        f"\"See the addendum of {pointer}.\" line")
+    if plain and pointer and not keys_fact:
+        problems.append(f"(e) the verdict points to the addendum of {pointer}; the facts list has no "
+                        f"\"Keys and messages: see the addendum of {pointer}\" line")
+
+
+def addendum_anchors(original, title, date):
+    """Evidence-file anchors of the record's `## Addendum <date> …` headings."""
+    seen, out, fence = {}, set(), False
+    index_slug("Evidence: " + title, seen)
+    for line in original.split("\n"):
+        if line.lstrip().startswith("```"):
+            fence = not fence
+            continue
+        m = None if fence else re.match(r"^(#{1,6}) +(.*?)\s*$", line)
+        if m:
+            kept = re.sub(r"`[^`]*`", lambda c: c.group(0).replace("_", "UNDERSCOREKEPT"), m.group(2))
+            a = index_slug(kept, seen).replace("underscorekept", "_")
+            if m.group(2).startswith(f"Addendum {date}"):
+                out.add(a)
+    return out
+
+
+def keys_subsection(original):
+    """The body of "### Keys and messages" where it opens the plain-terms section, else ""."""
+    m = re.search(rf"^## What was found, in plain terms\n\s*### {KEYS_ITEM}\n(.*?)(?=^#)", original, re.M | re.S)
+    return m.group(1) if m else ""
+
+
+def check_groups(reader, original, title, problems):
+    """(g): the 1.2.0 shape. Each reader finding is placed and labelled by the original's own grouping."""
+    keys = keys_subsection(original)
+    if not keys:
+        return
+    # the original: every heading's anchor as in the evidence file, and each finding heading's group
+    seen, fence, group, in_findings, intro, at = {}, False, None, False, "", {}
+    index_slug("Evidence: " + title, seen)
+    for line in original.split("\n"):
+        if line.lstrip().startswith("```"):
+            fence = not fence
+        m = None if fence else re.match(r"^(#{1,6}) +(.*?)\s*$", line)
+        if not m:
+            if in_findings and group is None and not at:
+                intro += " " + line
+            continue
+        level, text = len(m.group(1)), m.group(2)
+        kept = re.sub(r"`[^`]*`", lambda c: c.group(0).replace("_", "UNDERSCOREKEPT"), text)
+        anchor = index_slug(kept, seen).replace("underscorekept", "_")
+        if level == 3 and text == "Findings":
+            in_findings = True
+        elif in_findings and level == 4:
+            d = re.search(rf"\b{re.escape(text)} \(([^()]*)\)", intro)
+            group = (text, d.group(1) if d else None)
+        elif in_findings and re.match(r"^(CRITICAL|HIGH|MEDIUM|LOW|INFO|FIXED)\b", text):
+            at[anchor] = (group, text)
+        elif in_findings and level <= 3:
+            in_findings = False
+    m = re.search(r"^### Is my data safe\?\n(.*?)(?=^#)", original, re.M | re.S)
+    safe = norm(m.group(1)) if m else ""
+    section, entry, shown, last_text, keys_hay = None, None, {}, None, norm(keys)
+    keys_lines = []
+
+    def close(n):
+        if entry and not entry[2]:
+            problems.append(f"(g) line {entry[0]}: finding has no link to a finding heading: {entry[1][:60]}")
+
+    for n, raw in enumerate(reader.split("\n"), 1):
+        s = raw.strip()
+        if not s:
+            continue
+        if s.startswith("## "):
+            close(n)
+            section, entry, last_text = s[3:], None, None
+            continue
+        if s.startswith("### "):
+            close(n)
+            if KEYS_ITEM in s:
+                problems.append(f"(g) line {n}: \"{KEYS_ITEM}\" is listed as an issue")
+            entry = None if s == "### Minor notes" else [n, s, False, last_text]
+            if s == "### Minor notes" and section != "Other checks":
+                problems.append(f"(g) line {n}: minor notes outside \"Other checks\"")
+            continue
+        if section == KEYS_ITEM and POINTER_LINE.fullmatch(s):
+            continue                                 # the verdict's pointer, checked in (e)
+        if section == KEYS_ITEM:
+            keys_lines.append(norm(re.sub(r"^- ", "", s)))
+        if section == KEYS_ITEM and keys_lines[-1] not in keys_hay and keys_lines[-1] not in (safe or " "):
+            problems.append(f"(g) line {n}: not from the original's \"### {KEYS_ITEM}\": {s[:60]}")
+        if section in ("Open issues", "Other checks") and entry is None and not raw.startswith((" ", "-")) \
+                and not re.match(r"^\d+\. ", s):
+            last_text = (n, s)
+        m = re.fullmatch(r"- \[Evidence\]\([^)#]*#([^)]*)\)", s)
+        if not (m and entry and section in ("Open issues", "Other checks")):
+            continue
+        entry[2] = True
+        group, heading = at.get(m.group(1), (None, None))
+        code = re.match(r"^### (\w+)", entry[1]).group(1).upper()
+        if heading is None or not heading.startswith(code):
+            problems.append(f"(g) line {entry[0]}: its link is not a {code} finding heading of the original")
+            continue
+        if group is None:
+            problems.append(f"(g) line {entry[0]}: its finding heading stands under no group in the original")
+            continue
+        if (group[0] == OUTSIDE_GROUP) != (section == "Other checks"):
+            problems.append(f"(g) line {entry[0]}: a finding of group {group[0]} under \"{section}\"")
+        if group[0] not in shown:
+            label = entry[3]
+            shown[group[0]] = label
+            if not group[1] or not label or norm(label[1]) != norm(group[1]):
+                problems.append(f"(g) line {entry[0]}: the line above the first {group[0]} finding is not the "
+                                f"original's definition of {group[0]}")
+    close(0)
+    joined = " ".join(keys_lines)
+    if not joined.startswith(norm(keys)):
+        problems.append(f"(g) \"## {KEYS_ITEM}\" does not open with the original's \"### {KEYS_ITEM}\" in full")
+    if safe and not joined.endswith(safe):
+        problems.append(f"(g) \"## {KEYS_ITEM}\" does not end with the original's \"Is my data safe?\" paragraph in full")
+    if not shown:
+        problems.append("(g) no grouped finding on the reader page")
 
 
 def check_page(path, ref, all_pages, anchors):
     problems, notes = [], []
     names = {os.path.basename(p) for p in all_pages}
     original = original_text(ref, path, all_pages)
+    if not has(ref, path):
+        notes.append(f"not at {ref} yet: the original is read from HEAD")
     epath = path[:-3] + ".evidence.md"
     try:
         reader = open(os.path.join(REPO_ROOT, path)).read()
@@ -249,6 +443,16 @@ def check_page(path, ref, all_pages, anchors):
     except FileNotFoundError as e:
         return [f"missing file: {e.filename}"], notes, None
     title = expected_title(path, all_pages)
+
+    # (h) a published record changes by dated addenda only; what is accepted becomes the original below
+    head = re.match(r"^# Evidence: [^\n]*\n\n\[Back to the reader page\]\([^)\n]*\)\n\n", evidence)
+    working = split_page.record_of(epath, evidence, all_pages) if head else original
+    if working != original:
+        accepted, wrong = split_page.accepted_changes(original, working)
+        problems += [f"(h) {x}" for x in wrong]
+        if not wrong:
+            notes.append(f"accepted against the published record: {'; '.join(accepted)}")
+            original = working
 
     # (a) nothing deleted
     elines = evidence.split("\n")
@@ -317,6 +521,9 @@ def check_page(path, ref, all_pages, anchors):
 
     # (e) wording
     check_wording(reader, original, path, title, problems)
+
+    # (g) the 1.2.0 grouping
+    check_groups(reader, original, title, problems)
 
     # (f) what tools/client_drift.py reads
     sha_o = re.search(r"commit `([0-9a-f]{40})`", original)

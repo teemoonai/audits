@@ -19,9 +19,13 @@ the rest of the record's verdict sentence, word for word
 - Commit: <short> (in full: commit `<full 40-character commit>`) / Build / Not done
 
 ## Keys and messages      "Nothing found." when the record says so, then the record's own sentences
+                          (from 1.2.0: the record's "### Keys and messages", then its "### Is my data safe?", word for word)
 ## Open issues            one ### per open finding: severity and a short title, then
                           What can happen / When / Does it affect you? / Fix / [Evidence](…evidence.md#…)
+                          (from 1.2.0: the CORE and EDGE findings, under the record's definition of each group)
 ## Other checks           the minor notes, one short list each
+                          (from 1.2.0: first the OUTSIDE findings under the record's definition of that
+                          group, then "### Minor notes")
 ## Fixed since <version>  what the record lists as fixed
 ## Addenda                one entry per dated addendum: date, severity, one line, evidence link
 ## Evidence and review    a link to the evidence file and its main sections, and the `reviewed …` lines
@@ -36,7 +40,12 @@ python3 tools/check_split.py --ref <the same commit> client/teemoon-ios/<page>.m
 
 `split_page.py` replaces the page with the reader page and writes the evidence file beside it. `check_split.py` must print `ok` for the page: every line of the record is in the evidence file, every evidence link resolves, the reader page has no table, no long line and no long heading, and every sentence on it is found word for word in the record.
 
-After the split the evidence file is the record. An addendum or a correction is made in the evidence file; `python3 tools/split_page.py --from-evidence <page>` then rebuilds the reader page from it.
+After the split the evidence file is the record. A published record is corrected only by a dated addendum, never by rewriting it. `tools/check_split.py` accepts two differences from the published record and fails on any other:
+
+- text appended after the record's last line, under a heading `## Addendum YYYY-MM-DD — <what it is about>` (a later addendum is appended below it, under its own such heading);
+- a clause appended to the end of the `## verdict: ` line that begins `; see the addendum of YYYY-MM-DD`, with the date of an addendum heading in the record. The class token does not change this way.
+
+`python3 tools/split_page.py --from-evidence <page>` then rebuilds the reader page. With the pointer clause in the verdict, the reader page's facts line reads "Keys and messages: see the addendum of YYYY-MM-DD", linked to the addendum, in place of "nothing found", and "## Keys and messages" opens with "See the addendum of YYYY-MM-DD." in place of "Nothing found."; the record's own sentences follow. The checker prints what it accepted for each such page.
 
 What the tool takes from the record, so the record must have it:
 
@@ -44,6 +53,7 @@ What the tool takes from the record, so the record must have it:
 - `## Summary` with the three bold paragraphs, and `### Is my data safe?`;
 - `## What was found, in plain terms`: one `###` per finding, its heading ending in brackets with the severity and the status, as in `(low severity, accepted)`; a fixed finding's heading starts with `Fixed:`; the minor notes are one `###` with a table;
 - the technical `### Findings`, one `###` per finding in the same order as the plain-terms findings, each heading starting with `MEDIUM`, `LOW`, `INFO` or `FIXED`, so that each plain-terms finding gets a link to its evidence;
+- from 1.2.0: `### Keys and messages` as the first plain-terms subsection; under `### Findings`, an opening sentence that defines each group as `NAME (what it asks)`, and the group headings `#### CORE`, `#### EDGE`, `#### OUTSIDE`, `#### Fixed` with the finding headings below them. The tool places each open finding by the group its heading stands under and prints the words inside those brackets as the line above the group, so they must read as a plain label;
 - each dated addendum under a heading that starts with `Addendum` and holds its date.
 
 A page with no plain-terms section (1.0.0 to 1.0.6) gets a reader page with the verdict, the facts list and the finding titles with their evidence links only. Nothing is written for it.
@@ -63,10 +73,15 @@ The top of the record is for someone who uses the app, and it is what the reader
 **What was not checked.** one short paragraph
 ### Is my data safe?    two sentences
 
-## What was found, in plain terms
-### <the finding users should know about, first>
+## What was found, in plain terms        (the order from 1.2.0 on)
+### Keys and messages    the core question first: can a key or message text reach a place
+                         the user did not intend. "Nothing found." or what was found.
+### <one per open finding at LOW or above, the one users should know about first>
 - What can happen / When / Does it affect you? / Planned fix
-### <other findings>     the same four points each; a table when there are many minor ones
+                         first the findings that weaken the seal or send a key over an unpinned
+                         path (CORE, EDGE), then those outside the core (OUTSIDE)
+### Other checks         one sentence, then a table of the minor notes
+### Fixed: <…> (low severity in <previous version>)      one per fixed finding
 
 ## How to check this yourself
 the git ls-remote command for the tag, and the commit it should print
@@ -74,7 +89,8 @@ the git ls-remote command for the tag, and the commit it should print
 ## Technical evidence
 **Verdict as recorded.** the full verdict sentence
 identity table · withdrawn-candidate history · what changed · traces ·
-build configuration · sweep · prior claims · findings · residuals ·
+build configuration · sweep · prior claims · findings (from 1.2.0 grouped
+#### CORE, #### EDGE, #### OUTSIDE, #### Fixed) · residuals ·
 not traced · controls · verdict · mutation checks · runtime
 ```
 
