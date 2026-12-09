@@ -92,8 +92,40 @@ def strip_fences(text):
     return re.sub(r"^```.*?^```\s*$", "", text, flags=re.M | re.S)
 
 
+# A page may be split in two (tools/split_server_page.py): `<page>.md` is then a
+# short reader page and `<page>.evidence.md` is the full record. Everything this
+# script reads from a page's text (the verdict line, the exposure lines, the
+# finding headings and their anchors, the body's `## Verdict`, the date the
+# text last changed) is read from the RECORD. Every key in index.json stays the
+# reader page's path: that is the URL the apps open, and the reader page
+# carries a target for each finding anchor. An evidence file is never a page of
+# its own: it has no key, no gate and no verdict entry.
+EVIDENCE_SUFFIX = ".evidence.md"
+EVIDENCE_HEAD_RE = re.compile(r"\A# Evidence: [^\n]*\n\n\[Back to the reader page\]\([^)\n]*\)\n\n")
+PAGE_GLOBS = ["images/**/sha256-*.md", "images/**/tag-*.md", "manifests/**/sha256-*.md", "os/sha256-*.md"]
+
+
+def evidence_of(path):
+    return path[:-3] + EVIDENCE_SUFFIX
+
+
+def record_of(path):
+    """The file that holds the page's full text: its evidence file when the page is split, else the page."""
+    e = evidence_of(path)
+    return e if os.path.exists(os.path.join(REPO_ROOT, e)) else path
+
+
+def page_files():
+    """Every page on disk, repo-relative, in the order the globs gave before; evidence files are not pages."""
+    out = []
+    for pat in PAGE_GLOBS:
+        out += [os.path.relpath(f, REPO_ROOT) for f in sorted(glob.glob(os.path.join(REPO_ROOT, pat), recursive=True))
+                if not f.endswith(EVIDENCE_SUFFIX)]
+    return out
+
+
 def verdict_of(path):
-    with open(os.path.join(REPO_ROOT, path)) as f:
+    with open(os.path.join(REPO_ROOT, record_of(path))) as f:
         m = re.search(r"^## verdict:\s*(.+)$", strip_fences(f.read()), re.M)
     return " ".join(m.group(1).split()) if m else None
 
@@ -108,7 +140,7 @@ def body_verdict_of(path):
     """The first bold token of the page's `## Verdict` section, or None when the
     page has no such section or it does not open with one. The heading line is
     what the app reads; the body is what a reader sees first. They must agree."""
-    with open(os.path.join(REPO_ROOT, path)) as f:
+    with open(os.path.join(REPO_ROOT, record_of(path))) as f:
         text = strip_fences(f.read())
     m = re.search(r"^## Verdict\s*$", text, re.M)
     if not m:
@@ -134,6 +166,8 @@ def checked_of(path):
                                  capture_output=True, text=True).stdout.strip()
         if shallow != "false":
             return None
+        if record_of(path) != path:
+            return split_checked_of(path)
         dirty = subprocess.run(["git", "status", "--porcelain", "--", path], cwd=REPO_ROOT,
                                capture_output=True, text=True).stdout.strip()
         if dirty:
@@ -143,6 +177,45 @@ def checked_of(path):
         return out or None
     except OSError:
         return None
+
+
+def record_text(text):
+    """A record without what the split added: the two first lines of an evidence
+    file, and the `.evidence` in a link the split pointed at another page's
+    evidence file. Applied to both sides of a comparison."""
+    return EVIDENCE_HEAD_RE.sub("", text).replace(EVIDENCE_SUFFIX + "#", ".md#")
+
+
+def split_checked_of(path):
+    """`checked` for a split page: the date its RECORD last changed.
+
+    The split moves the text to `<page>.evidence.md` without changing it, and a
+    rebuilt reader page changes no evidence, so neither may move the date. Walk
+    the commits that touched either file, newest first; at each, the record is
+    the evidence file if the commit has one, else the page. The date is that of
+    the oldest commit in the unbroken run whose record equals the working
+    tree's. A record edited and not yet committed is dated today, as before."""
+    def show(spec):
+        r = subprocess.run(["git", "show", spec], cwd=REPO_ROOT, capture_output=True, text=True)
+        return record_text(r.stdout) if r.returncode == 0 else None
+
+    evidence = evidence_of(path)
+    with open(os.path.join(REPO_ROOT, evidence)) as f:
+        current = record_text(f.read())
+    log = subprocess.run(["git", "log", "--format=%H %cs", "--", path, evidence], cwd=REPO_ROOT,
+                         capture_output=True, text=True).stdout.split("\n")
+    date = None
+    for line in log:
+        if not line.strip():
+            continue
+        sha, day = line.split()
+        text = show(f"{sha}:{evidence}")
+        if text is None:
+            text = show(f"{sha}:{path}")
+        if text != current:
+            break
+        date = day
+    return date or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
 
 
 # ---------------------------------------------------------------------------
@@ -227,7 +300,7 @@ SERVICE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
 def exposure_of(path):
-    with open(os.path.join(REPO_ROOT, path)) as f:
+    with open(os.path.join(REPO_ROOT, record_of(path))) as f:
         text = f.read()
     m = re.search(r"^## exposure:\s*(.+)$", text, re.M)
     if not m:
@@ -279,8 +352,12 @@ def slug(heading, seen):
 
 
 def findings_of(path):
-    with open(os.path.join(REPO_ROOT, path)) as f:
-        text = f.read()
+    with open(os.path.join(REPO_ROOT, record_of(path))) as f:
+        return findings_in(f.read())
+
+
+def findings_in(text):
+    """The finding entries of a page's full text (for a split page: its evidence file's text)."""
     text = re.sub(r"^```.*?^```\s*$", "", text, flags=re.M | re.S)  # no headings in code fences
     seen, out = {}, []
     for m in re.finditer(r"^(#{1,6})\s+(.+?)\s*$", text, re.M):
@@ -365,28 +442,25 @@ def refresh_verdicts(idx):
     exposure = collections.OrderedDict()
     findings = collections.OrderedDict()
     missing, unclassified, unscoped = [], [], []
-    for pat in ["images/**/sha256-*.md", "images/**/tag-*.md",
-                "manifests/**/sha256-*.md", "os/sha256-*.md"]:
-        for f in sorted(glob.glob(os.path.join(REPO_ROOT, pat), recursive=True)):
-            rel = os.path.relpath(f, REPO_ROOT)
-            got = verdict_of(rel)
-            if got:
-                v[rel] = got
-                cls = classify(got)
-                if cls:
-                    classes[rel] = cls
-                else:
-                    unclassified.append(rel)
-                exp, why = exposure_of(rel)
-                if exp:
-                    exposure[rel] = exp
-                elif cls == "leaks":
-                    unscoped.append((rel, why))
+    for rel in page_files():
+        got = verdict_of(rel)
+        if got:
+            v[rel] = got
+            cls = classify(got)
+            if cls:
+                classes[rel] = cls
             else:
-                missing.append(rel)
-            page_findings = findings_of(rel)
-            if page_findings:
-                findings[rel] = page_findings
+                unclassified.append(rel)
+            exp, why = exposure_of(rel)
+            if exp:
+                exposure[rel] = exp
+            elif cls == "leaks":
+                unscoped.append((rel, why))
+        else:
+            missing.append(rel)
+        page_findings = findings_of(rel)
+        if page_findings:
+            findings[rel] = page_findings
     idx["verdicts"] = v
     idx["verdictClass"] = classes
     idx["exposure"] = exposure
@@ -507,10 +581,7 @@ def validate(idx):
             if fnd["severity"] in ("critical", "high", "medium") and fnd["deployed"] is None:
                 problems.append(f"{fnd['severity'].upper()} finding without a readable deployed: "
                                 f"field (ON/OFF/ARMED): {b} — {fnd['title'][:50]}")
-    on_disk = {os.path.relpath(f, REPO_ROOT)
-               for pat in ["images/**/sha256-*.md", "images/**/tag-*.md",
-                           "manifests/**/sha256-*.md", "os/sha256-*.md"]
-               for f in glob.glob(os.path.join(REPO_ROOT, pat), recursive=True)}
+    on_disk = set(page_files())
     for extra in sorted(on_disk - set(built)):
         note = verdicts.get(extra, "")
         why = " (INCONCLUSIVE — correctly ungated)" if "INCONCLUSIVE" in note.upper() else \

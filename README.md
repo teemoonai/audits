@@ -9,7 +9,8 @@ tags and commits on the client side, attested digests on the server side), so
 a review only ever claims to cover the bytes it covered.
 
 **The model: one page per audited build, named by its attested identity.**
-`sha256-<digest>.md` *is* the review — verdict first, full analysis beneath —
+`sha256-<digest>.md` *is* the review — verdict first, the full analysis in
+`sha256-<digest>.evidence.md` beside it —
 for the digest-pinned images that are the norm; a tag-pinned image (which the
 attestation pins by tag, not bytes) gets a `tag-<tag>.md` page instead (see the
 path spec below). A build with no page has not been audited, and the
@@ -123,6 +124,15 @@ So the verdict travels with the link. The value is copied from the page's
 restyle for display but must not soften: a rendering that drops the class or
 the caveats is overclaiming. A page missing from `verdicts` means the client
 must fall back to neutral copy, **never** to reassuring copy.
+
+**Each page is two files.** `<page>.md` is a short reader page, made to be
+read on a phone: the class in the `## verdict:` heading, the verdict sentence
+under it, a facts list and one short entry per finding. `<page>.evidence.md`
+beside it is the full record as the reviewer wrote it, unchanged. The reader
+page is cut from the record by `tools/split_server_page.py` and adds no claim
+of its own. `index.json` is derived from the record: `verdicts` carries the
+record's whole `## verdict:` line, and each `findings` anchor is a target on
+the reader page, in front of that finding's entry.
 
 **`verdictClass` and `findings` (additive, optional): the machine-readable
 layer.** Both are derived mechanically from each page's own text by the

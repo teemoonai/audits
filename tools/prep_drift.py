@@ -214,9 +214,17 @@ def service_table(actions, content_of):
 
 # ------------------------------------------------------------------ helpers
 
+def record_path(path):
+    """A split page's full text is in `<page>.evidence.md` (tools/split_server_page.py);
+    the page itself is then a short reader page. Dates are read from the record,
+    and a reviewer is pointed at it."""
+    e = path[:-3] + ".evidence.md"
+    return e if path.endswith(".md") and os.path.exists(os.path.join(REPO_ROOT, e)) else path
+
+
 def page_date(path):
     try:
-        with open(os.path.join(REPO_ROOT, path)) as f:
+        with open(os.path.join(REPO_ROOT, record_path(path))) as f:
             m = re.search(r"reviewed (\d{4}-\d{2}-\d{2})", f.read())
             return m.group(1) if m else ""
     except Exception:
@@ -340,7 +348,8 @@ def brief_recipe(t, cvms, idx, clone, out, target_ids):
         patch = unified(bbody, new, f"a/{bpath}@{bsha[:12]}", f"b/{path}@{sha[:12]}")
         pf = write(out, f"{stem}@{bsha[:12]}..{sha[:12]}.patch", patch)
         h, a, r = patch_stat(patch)
-        L.append(f"base:     manifests/{bkey[:-5]}/sha256-{bsha}.md  ({how}; reviewed {page_date(f'manifests/{bkey[:-5]}/sha256-{bsha}.md') or '?'})")
+        bpage = f"manifests/{bkey[:-5]}/sha256-{bsha}.md"
+        L.append(f"base:     {record_path(bpage)}  ({how}; reviewed {page_date(bpage) or '?'})")
         L.append(f"          base commit {bcommit}")
         L.append(f"patch:    {pf}  ({h} hunks, +{a}/-{r}) — this is a DELTA review against the base page")
         if clone and how == "same file":
@@ -427,7 +436,7 @@ def brief_image(t, idx, cvms, out, target_ids):
         pages = sorted(((page_date(f"images/{nref}/sha256-{d}.md"), d) for d in prior), reverse=True)
         src = ((idx.get("sources") or {}).get(nref) or {}).get(pages[0][1])
         L.append(f"kind:     DELTA — {len(prior)} audited digest(s) of this ref; lineage in images/{nref}/README.md")
-        L.append(f"base:     images/{nref}/sha256-{pages[0][1]}.md  (most recent review, {pages[0][0] or '?'})")
+        L.append(f"base:     {record_path(f'images/{nref}/sha256-{pages[0][1]}.md')}  (most recent review, {pages[0][0] or '?'})")
         if src:
             L.append(f"          base source pin: {src['repo']}@{src['commit']} — diff old..new restricted to the audit surface")
         else:

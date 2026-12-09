@@ -196,8 +196,19 @@ that looks summarisable: read the page.
 ## 4. Publish
 
 ```
+python3 tools/split_server_page.py <page>
+python3 tools/check_split.py <page>
 python3 tools/index_page.py <page> --commit <repo>@<full-40-hex-sha>
 ```
+
+The reviewer writes the full record at the page's path, as before. The split
+then moves it, unchanged, to `<page>.evidence.md` and leaves a short reader
+page at the path; `check_split.py` must print `ok`. Split first, index second,
+and never run the indexer between a reviewer's skeleton and the split. After
+the split the evidence file is the record: an addendum is written there, then
+`python3 tools/split_server_page.py --from-evidence <page>` rebuilds the reader
+page. The indexer reads the verdict, the exposure lines and the finding
+headings from the evidence file and keys them by the page's path.
 
 Infers the gate from the page path, refreshes every page's verdict verbatim from
 its own `## verdict:` heading, and validates the whole index.

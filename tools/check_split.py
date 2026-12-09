@@ -31,6 +31,35 @@ file there without the two lines the split added):
   (f) tools      tools/client_drift.py still reads the same commit and
                  class from the reader page as from the original.
 
+A SERVER page (under images/, manifests/ or os/, split by
+tools/split_server_page.py) is checked by the same letters, with (f) the
+part that matters most, because the apps read these pages through index.json:
+
+    python3 tools/check_split.py --server      # every split server page
+    python3 tools/check_split.py --all         # those, then the client pages
+    python3 tools/check_split.py images/docker.io/<repo>/sha256-<64 hex>.md
+
+  (a) evidence   the evidence file is its two first lines plus the original,
+                 byte for byte, and has exactly four lines more. The one
+                 permitted difference is a link to a section anchor of a
+                 server page, pointed at that page's evidence file; such
+                 lines are counted.
+  (b) links      every reader link into the evidence file resolves to a real
+                 heading anchor there (GitHub's rule as split_server_page.py
+                 `gh_slug` computes it).
+  (c) shape      as above, and the verdict heading holds the class token only.
+  (d) sizes      bytes of original, reader and evidence.
+  (e) wording    every reader line is a fixed structural line, a short title
+                 cut from the original heading it stands for, or text found
+                 word for word in the original (link targets aside).
+  (f) index      what tools/index_page.py now derives for the page (verdict,
+                 class, exposure, findings, checked) equals the entry in
+                 index.json at the ref; every finding anchor there has
+                 exactly one `<a id="…">` target on the reader page, in front
+                 of the entry cut from that finding's heading; no reader
+                 heading takes one of those anchors by itself; and
+                 tools/prep_drift.py reads the same review date.
+
 Exit status 1 if any page fails.
 """
 import argparse
@@ -40,6 +69,9 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import json  # noqa: E402
+import index_page  # noqa: E402
+import split_server_page as ssp  # noqa: E402
 from index_page import slug as index_slug  # noqa: E402
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -322,12 +354,284 @@ def check_repository_links(all_pages):
     return n, bad
 
 
+# ------------------------------------------------------------ server pages
+
+def server_norm(text):
+    """For "found word for word": link targets, emphasis marks, white space runs and letter case aside."""
+    return re.sub(r"\s+", " ", ssp.unlink(text).replace("*", "")).strip().casefold()
+
+
+def title_norm(text):
+    """A heading as split_server_page shows it in a short title, without the escapes it adds."""
+    return server_norm(ssp.plain_title(text).replace("\\", ""))
+
+
+def uncut(text):
+    """A reader run without what a cut adds: the " …" and the emphasis the cut had to close."""
+    return re.sub(r"\*+$", "", re.sub(r" …$", "", text.strip())).strip()
+
+
+def check_server_page(path, ref, ref_index):
+    problems, notes = [], []
+    original = ssp.original_text(ref, path)
+    epath = index_page.evidence_of(path)
+    try:
+        reader = open(os.path.join(REPO_ROOT, path)).read()
+        evidence = open(os.path.join(REPO_ROOT, epath)).read()
+    except FileNotFoundError as e:
+        return [f"missing file: {e.filename}"], notes, None
+    base, ename = os.path.basename(path), os.path.basename(epath)
+    olines, rlines = original.split("\n"), reader.split("\n")
+    title = ssp.reader_title(olines[0][2:])
+
+    # (a) nothing deleted, nothing changed
+    eset = set(evidence.split("\n"))
+    moved_text = ssp.repoint(path, original, ref)
+    moved = sum(1 for a, b in zip(olines, moved_text.split("\n")) if a != b)
+    missing = sum(1 for a, b in zip(olines, moved_text.split("\n")) if a.strip() and b not in eset)
+    if missing:
+        problems.append(f"(a) {missing} original line(s) are not in the evidence file")
+    if evidence != f"# Evidence: {title}\n\n[Back to the reader page]({base})\n\n" + moved_text:
+        problems.append("(a) the evidence file is not its two first lines plus the original, byte for byte")
+    if evidence.count("\n") != original.count("\n") + 4 or \
+            index_page.record_text(evidence) != index_page.record_text(original):
+        problems.append("(a) the evidence file is not the original plus four lines, link repoints aside")
+    if moved:
+        notes.append(f"{moved} line(s) with a link repointed to an evidence file")
+
+    # (b) links into the evidence file
+    seen = {}
+    anchors = {ssp.gh_slug(t, seen) for _, _, t in ssp.headings_of(evidence.split("\n"))}
+    n_links = 0
+    for _, target in LINK.findall(reader):
+        file, _, frag = target.partition("#")
+        if file != ename:
+            continue
+        n_links += 1
+        if frag and frag not in anchors:
+            problems.append(f"(b) no heading in the evidence file for #{frag[:70]}")
+    if not n_links:
+        problems.append("(b) the reader page has no evidence link")
+
+    # (c) shape
+    if rlines[0] != f"# {title}" or len(title) > 90:
+        problems.append(f"(c) title is not the short title cut from the original: {rlines[0][:80]}")
+    verdicts = [x for x in rlines if x.startswith("## verdict:")]
+    if len(verdicts) != 1 or verdicts[0][len("## verdict: "):] not in ssp.CLASS_TOKENS:
+        problems.append("(c) the verdict heading is not the class token alone")
+    if rlines[2:3] != verdicts:
+        problems.append("(c) the verdict heading is not directly under the title")
+    for n, line in enumerate(rlines, 1):
+        if line.lstrip().startswith("|"):
+            problems.append(f"(c) line {n}: table row")
+        if line.startswith("#") and len(line.lstrip("# ")) > 120:
+            problems.append(f"(c) line {n}: heading of {len(line)} characters")
+        if len(ssp.rendered(line)) > 400:
+            problems.append(f"(c) line {n}: {len(ssp.rendered(line))} characters as rendered")
+        if line.startswith("## exposure"):
+            problems.append(f"(c) line {n}: a machine-read exposure line belongs in the evidence file only")
+
+    # (f) the index, first: (e) needs the findings
+    want = {k: (ref_index.get(k) or {}).get(path) for k in ("verdicts", "verdictClass", "exposure", "findings", "checked")}
+    got_verdict = index_page.verdict_of(path)
+    got = {"verdicts": got_verdict, "verdictClass": index_page.classify(got_verdict) if got_verdict else None,
+           "exposure": index_page.exposure_of(path)[0], "findings": index_page.findings_of(path) or None,
+           "checked": index_page.checked_of(path)}
+    if want["verdicts"] is None:
+        notes.append("a new page, not in index.json at the ref: its index entries are not compared")
+        want = dict(got)
+    for k in want:
+        if json.dumps(want[k]) != json.dumps(got[k]):
+            problems.append(f"(f) index.json {k}[page] would change: {str(want[k])[:60]!r} -> {str(got[k])[:60]!r}")
+    if got_verdict and want["verdictClass"] and verdicts and \
+            index_page.classify(verdicts[0][len("## verdict: "):]) != want["verdictClass"]:
+        problems.append("(f) the reader page's class token is not the indexed class")
+    findings = want["findings"] or []
+    by_anchor = {f["anchor"]: f for f in findings}
+    targets = re.findall(r'<a id="([^"]*)"></a>', reader)
+    for a in by_anchor:
+        if targets.count(a) != 1:
+            problems.append(f"(f) anchor has {targets.count(a)} targets on the reader page: #{a[:70]}")
+    for a in targets:
+        if a not in by_anchor:
+            problems.append(f"(f) a target on the reader page is no finding anchor in index.json: #{a[:70]}")
+    seen = {}
+    own = {ssp.gh_slug(m.group(1), seen) for m in (re.match(r"^#{1,6} +(.*?)\s*$", x) for x in rlines) if m}
+    for a in own & set(by_anchor):
+        problems.append(f"(f) a reader heading's own anchor is a finding anchor: #{a[:70]}")
+    import prep_drift
+    m = re.search(r"reviewed (\d{4}-\d{2}-\d{2})", original)     # what page_date read from the original
+    if prep_drift.page_date(path) != (m.group(1) if m else ""):
+        problems.append("(f) tools/prep_drift.py page_date reads another review date than from the original")
+
+    # (e) wording
+    hay = server_norm(original)
+    heads = [t for _, _, t in ssp.headings_of(olines)]
+    head_titles = [title_norm(t) for t in heads]
+    rows = dict(ssp.identity_rows(ssp.Page(path, original)))
+    counts = ", ".join(f"{n} {s}" for s in index_page.SEVERITIES
+                       for n in [sum(f["severity"] == s.lower() for f in findings)] if n)
+
+    def bad(n, line, why):
+        problems.append(f"(e) line {n}: {why}: {line[:90]}")
+
+    def found(text):
+        text = uncut(text)
+        return not text or server_norm(text) in hay
+
+    def entry_ok(anchor, sev, state, short):
+        """The short entry behind a target is cut from the finding that owns the anchor."""
+        f = by_anchor.get(anchor)
+        if not f or f["severity"] != sev.lower() or (f["deployed"] or "") != state.lower():
+            return False
+        return title_norm(f["title"]).startswith(server_norm(uncut(short).replace("\\", "")))
+
+    pending, section = None, None
+    for n, raw in enumerate(rlines, 1):
+        s = raw.strip()
+        if not s:
+            continue
+        m = re.fullmatch(r'<a id="([^"]*)"></a>', s)
+        if m:
+            pending = m.group(1)
+            continue
+        if s.startswith("#"):
+            level, text = re.match(r"^(#+) (.*)$", s).groups()
+            if level == "#":
+                ok = text == title
+            elif level == "##":
+                ok = text.startswith("verdict: ") or text in ("Facts", "Findings", "Addenda", "Withdrawn", "Evidence")
+                section = text
+            elif re.fullmatch(r"(INFO|MEDIUM|LOW) \(\d+\)", text):
+                ok = text == f"{text.split()[0]} ({sum(f['severity'] == text.split()[0].lower() for f in findings)})"
+            else:
+                m = re.fullmatch(r"(CRITICAL|HIGH|MEDIUM|LOW)(?: · (ON|OFF|ARMED))? · (.*)", text)
+                ok = bool(m) and pending is not None and entry_ok(pending, m.group(1), m.group(2) or "", m.group(3))
+                pending = None
+            if not ok:
+                bad(n, s, "heading is not structural and not cut from the finding its target names")
+            continue
+        if s == f"Details are in the [evidence file]({ename}).":
+            if findings:
+                bad(n, s, "the page has finding headings")
+            continue
+        if s.startswith("Finding headings in the evidence file: "):
+            if s != f"Finding headings in the evidence file: {counts}.":
+                bad(n, s, "the counts are not those of the indexed findings")
+            continue
+        m = re.fullmatch(r'- <a id="([^"]*)"></a>\[(MEDIUM|LOW)(?: · (ON|OFF|ARMED))? · (.*)\]\(([^)\s]*)\)', s)
+        if m:
+            if len(findings) <= ssp.COMPACT_OVER or not entry_ok(m.group(1), m.group(2), m.group(3) or "", m.group(4)):
+                bad(n, s, "list entry is not cut from the finding its target names")
+            continue
+        m = re.fullmatch(r'- <a id="([^"]*)"></a>\[(.*)\]\(([^)\s]*)\)(?: · (ON|OFF|ARMED))?', s)
+        if m:
+            if not entry_ok(m.group(1), "INFO", m.group(4) or "", m.group(2)):
+                bad(n, s, "list entry is not cut from the finding its target names")
+            continue
+        m = re.fullmatch(r"(?:- )?\[([^\]]*)\]\(([^)\s]*)\)", s)
+        if m and m.group(2).partition("#")[0] == ename:
+            text = server_norm(uncut(m.group(1)).replace("\\", ""))
+            if not (m.group(1) in ("Evidence", "Full evidence") or any(h.startswith(text) for h in head_titles)):
+                bad(n, s, "link text is not the start of a heading of the original")
+            continue
+        item = re.sub(r"^- ", "", s)
+        m = re.match(r"^\*\*([^*]+)\*\*\s*(.*)$", item) if raw.startswith("- **") else None
+        if m:
+            label, value = m.groups()
+            if label in ("Exposure:", "Exposure services:", "Exposure scope:"):
+                ok = found(value)
+            elif section == "Facts" and label[:-1] in rows:
+                h = re.fullmatch(r"([0-9a-f]{12}) \(in full: `((?:sha256:)?([0-9a-f]{64}))`\)", value)
+                ok = (h.group(3).startswith(h.group(1)) and h.group(2) in rows[label[:-1]]) if h else \
+                    server_norm(rows[label[:-1]]).startswith(server_norm(uncut(value)))
+            else:
+                ok = False
+            if not ok:
+                bad(n, s, "label or its text is not from the original")
+            continue
+        if not found(item):
+            bad(n, s, "text is not in the original")
+
+    sizes = [(text.count("\n"), len(text.encode())) for text in (original, reader, evidence)]
+    return problems, [x for x in notes if x], sizes
+
+
+def check_server_links():
+    """Every link in the repository to an anchor inside a split server page or its evidence file.
+
+    On the reader page the anchor must be a target it carries (a finding anchor) or one of its own
+    headings; in the evidence file it must be a heading there."""
+    cache, bad, n = {}, [], 0
+    for root, dirs, files in os.walk(REPO_ROOT):
+        dirs[:] = [d for d in dirs if d != ".git"]
+        for name in files:
+            if not name.endswith(".md"):
+                continue
+            src = os.path.relpath(os.path.join(root, name), REPO_ROOT)
+            text = open(os.path.join(root, name)).read()
+            for target, frag in re.findall(r"\]\(([^)\s#]+\.md)?#([^)\s]+)\)", text):
+                if target.startswith("http"):
+                    continue
+                full = ssp.link_target(src, target) if target else src
+                page = full[:-len(index_page.EVIDENCE_SUFFIX)] + ".md" if full.endswith(index_page.EVIDENCE_SUFFIX) else full
+                if not ssp.is_server_page(page) or index_page.record_of(page) == page:
+                    continue
+                if not target and not src.endswith(index_page.EVIDENCE_SUFFIX):
+                    continue                         # a reader page has no link to itself
+                n += 1
+                if full not in cache:
+                    try:
+                        body, seen = open(os.path.join(REPO_ROOT, full)).read(), {}
+                    except FileNotFoundError:
+                        bad.append(f"{src[-48:]}: no such file {target[-40:]}")
+                        continue
+                    cache[full] = set(re.findall(r'<a id="([^"]*)"></a>', body)) | {
+                        ssp.gh_slug(t, seen) for _, _, t in ssp.headings_of(body.split("\n"))}
+                if frag not in cache[full]:
+                    bad.append(f"{src[-48:]}: {target[-40:]}#{frag[:60]}")
+    return n, bad
+
+
+def server_main(targets, ref):
+    ref_index = json.loads(git_show(ref, "index.json"))
+    failed = 0
+    print(f"{'page':<34} {'original':>13} {'reader':>12} {'evidence':>13}  result   (lines/bytes)")
+    for path in targets:
+        problems, notes, sizes = check_server_page(path, ref, ref_index)
+        cols = [f"{a}/{b}" for a, b in sizes] if sizes else ["-", "-", "-"]
+        short = re.sub(r"^(?:.*/)?([^/]+)/(?:sha256|tag)-([0-9a-f]{8}).*$", r"\1 \2", path)
+        if problems or len(targets) <= 20:
+            print(f"{short[-34:]:<34} {cols[0]:>13} {cols[1]:>12} {cols[2]:>13}  {'FAIL' if problems else 'ok'}")
+        for x in notes if problems or len(targets) <= 20 else []:
+            print(f"    note: {x}")
+        for x in problems[:12]:
+            print(f"    FAIL {x}")
+        if len(problems) > 12:
+            print(f"    … and {len(problems) - 12} more")
+        failed += bool(problems)
+    n, bad = check_server_links()
+    print(f"repository links with an anchor into split server pages and their evidence files: {n}, unresolved: {len(bad)}")
+    for x in bad:
+        print(f"    FAIL (b) {x}")
+    print(f"{len(targets) - failed} of {len(targets)} server pages pass")
+    return failed + bool(bad)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("pages", nargs="*")
     ap.add_argument("--all", action="store_true")
+    ap.add_argument("--server", action="store_true", help="every split server page under images/, manifests/, os/")
+    ap.add_argument("--pilot", action="store_true", help="the twelve server pages of the 2026-12-09 pilot")
     ap.add_argument("--ref", default="origin/main")
     args = ap.parse_args()
+    server = [p for p in index_page.page_files() if index_page.record_of(p) != p] if args.server or args.all else \
+        list(ssp.PILOT) if args.pilot else [p for p in args.pages if ssp.is_server_page(p)]
+    args.pages = [p for p in args.pages if p not in server]
+    server_failed = server_main(server, args.ref) if server else 0
+    if server and not (args.pages or args.all):
+        sys.exit(1 if server_failed else 0)
     all_pages = list_pages(args.ref)
     targets = all_pages if args.all else args.pages
     if not targets:
@@ -359,7 +663,7 @@ def main():
         failed += bool(bad)
     print(f"{len(targets) - min(failed, len(targets))} of {len(targets)} pages pass" if not args.all or not failed
           else f"FAILED: {failed} problem group(s)")
-    sys.exit(1 if failed else 0)
+    sys.exit(1 if failed or server_failed else 0)
 
 
 if __name__ == "__main__":

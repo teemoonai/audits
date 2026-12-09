@@ -256,8 +256,16 @@ what actually matched before acting on it. See the runbook for worked examples.
 ## 5. Publish
 
 ```bash
+python3 tools/split_server_page.py <page>     # reader page at the path, full record in <page>.evidence.md
+python3 tools/check_split.py <page>           # must print ok
 python3 tools/index_page.py <page> --commit <repo>@<full-40-hex-sha>
 ```
+
+The reviewer writes the full record at the page's path exactly as before. Split
+it before gating; never run the indexer between a skeleton and the split. Later
+edits (an addendum) go in the evidence file, then
+`python3 tools/split_server_page.py --from-evidence <page>`. A delta reviewer's
+base is the evidence file (`prep_drift.py` prints that path).
 
 `--commit` only when identity is a real binding (signed attestation, OCI label,
 release tag). A bracketed range is not a pin.
