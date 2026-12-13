@@ -165,7 +165,8 @@ the worst case.
 **`incidents` (additive, 2026-11-25): a provider's security incident.** A review
 reads code; it cannot see that someone broke into the running service. A page under
 `incidents/` records such an event from its public sources, and makes no verdict.
-Its machine-read lines sit directly under the title:
+Its machine-read lines sit directly under the title, inside an HTML comment so
+GitHub does not render them as headings (the indexer reads them there):
 `## incident: <open|closed> — <sentence>`, `## incident-scope: provider:<id>[,
 image:<repo>@sha256:<digest>][, model:<model id>]`, `## incident-window: <from>
 [<to>]` and `## incident-sources: <url>[, <url>]`. The indexer copies them to

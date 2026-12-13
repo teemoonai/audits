@@ -1,9 +1,11 @@
 # near.ai: code execution on an inference server through SGLang, 2026-11-06 to 2026-11-08
 
+<!-- machine-read lines for index.json (tools/index_page.py); hidden on GitHub, read by the indexer
 ## incident: closed — Between 6 and 8 November 2026, an attacker ran code inside one near.ai server through a flaw in its SGLang engine and could see requests in progress there, encrypted ones included; near.ai says it is fixed.
 ## incident-scope: provider:nearai
 ## incident-window: 2026-11-06 2026-11-08
 ## incident-sources: https://near.ai/blog/security-incident-report-sglang-vulnerability, https://github.com/nearai/cvm-compose-files/commit/ab7eeee2e3b480d4f5644d7988586e8f5765a969, https://github.com/nearai/cvm-compose-files/commit/3ea271967dc297e0a2b7a3c37a00c55f8bab55b6, https://github.com/nearai/cvm-compose-files/commit/dc31c385e99d5caaa04acfd8b426bf4943ef46b5, https://github.com/nearai/cvm-compose-files/commit/48310b813d207170247786a50265485967e76b14, https://github.com/nearai/cvm-compose-files/commit/aeef5070890ff8447c98db0afbce997edc529019, https://labs.cloudsecurityalliance.org/research/csa-research-note-near-ai-sglang-confidential-inference-brea/
+-->
 
 This page is an incident record, not a review. It has no verdict. It records, from public sources only, a security incident at near.ai, the provider whose confidential-inference service teemoon's users can choose. Every statement below is attributed to the source that makes it; where this page draws a conclusion of its own, the sentence says "inference".
 

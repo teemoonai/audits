@@ -383,7 +383,8 @@ def findings_in(text):
 
 # Incident records (additive, 2026-11-25, for the 1.1.2 everyday warning). A page
 # under incidents/ records a provider's security incident from its sources; it is
-# not a review and makes no verdict. Its machine-read lines, directly under the title:
+# not a review and makes no verdict. Its machine-read lines, directly under the title
+# (inside an HTML comment, so GitHub shows no headings; each line still starts with '## '):
 #     ## incident: <open|closed> — <one plain-text sentence: what happened, what it exposed>
 #     ## incident-scope: provider:<id>[, image:<repo>@sha256:<64 hex>][, model:<model id>]
 #     ## incident-window: <YYYY-MM-DD> [<YYYY-MM-DD>]
