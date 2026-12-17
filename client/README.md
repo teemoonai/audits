@@ -5,7 +5,7 @@
 The audit of the version in the stores today. Each page opens with its verdict.
 
 - **iPhone 1.2.1 (74)**: [`v1.2.1` → `980356a`](teemoon-ios/v1.2.1-980356a.md). QUALIFIED-PASS.
-- **Android 1.2.0 (3920)**: [`v1.2.0-3920` → `0f23a0b`](teemoon-android/v1.2.0-3920-0f23a0b.md). QUALIFIED-PASS.
+- **Android 1.2.1 (3921)**: [`v1.2.1-3921` → `b961911`](teemoon-android/v1.2.1-3921-b961911.md). QUALIFIED-PASS.
 
 Every earlier release is listed below, under its platform.
 
@@ -91,6 +91,7 @@ build can come from a different commit (1.0.4 (3908) did).
 
 Each line: the Google Play release, its page and the verdict with the findings still open.
 
+- **1.2.1 (3921)**: [`v1.2.1-3921` → `b961911`](teemoon-android/v1.2.1-3921-b961911.md). QUALIFIED-PASS; 1 MEDIUM and 9 LOW open.
 - **1.2.0 (3920)**: [`v1.2.0-3920` → `0f23a0b`](teemoon-android/v1.2.0-3920-0f23a0b.md). QUALIFIED-PASS; 1 MEDIUM and 5 LOW open.
 - **1.1.1 (3919)**: [`v1.1.1-3919` → `be4111e`](teemoon-android/v1.1.1-3919-be4111e.md). QUALIFIED-PASS; 1 MEDIUM (narrowed) and 1 LOW open.
 - **1.1.0 (3918)**: [`v1.1.0-3918` → `ee2c8b3`](teemoon-android/v1.1.0-3918-ee2c8b3.md). QUALIFIED-PASS; 1 MEDIUM (added 2026-11-19) and 1 LOW open, 11 INFO.
