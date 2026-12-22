@@ -29,6 +29,8 @@ verdict column is each page's own `## verdict:` line, truncated.
 |---|---|---|
 | [`64034656a0c5…`](sha256-64034656a0c59a1787478a1810607debaf64b51a8caa1887f75fb13a8bc8c659.md) | QUALIFIED PASS at the manifest layer — for the fifteen containers this revision last created on each of three CVMs (eight vLLM engines, the prefill/decode router, the network-namespace sidecar, the collector, dcgm, the registrar and the … | 2026-12-09 |
 | [`c979593ea19c…`](sha256-c979593ea19c2cde8e70421233f91aeeb5c31eb71e6a5e23d694205c4184a95b.md) | QUALIFIED PASS at the manifest layer — this is the 64034656 text plus a five-line delta, every line read: the image under both E2EE proxies becomes vllm-proxy-rs 9d2128e9 (reviewed, QUALIFIED PASS, signed provenance) and nginx adds a fixed … | 2026-12-09 |
+| [`e6cdbfaac121…`](sha256-e6cdbfaac1217049f394f1522ecf0f4cc3a6552d73914b87886bfcf037526a55.md) | QUALIFIED PASS at the manifest layer — a delta review on the audited c979593e text (commit 7096ece9), 27 hunks, +700/-15, every hunk read and the predecessor's controls re-read against the new text: the eight engine blocks, their anchor, … | 2026-12-22 |
+| [`e1a3d5582ee4…`](sha256-e1a3d5582ee4ffce5f49d40c5b4e9d91c36af4667d0c5ab80ae702da74c60e3f.md) | QUALIFIED PASS at the manifest layer — this is the e6cdbfaa text plus a three-hunk delta (+3/-1), every hunk read: the image under both E2EE proxies becomes vllm-proxy-rs 976f147a (page published in this round, QUALIFIED PASS, signed … | 2026-12-22 |
 
 A revision not listed here has not been audited — the teemoon app shows no audit
 link for it (fail-closed by design). `python3 tools/fleet_drift.py` reports which

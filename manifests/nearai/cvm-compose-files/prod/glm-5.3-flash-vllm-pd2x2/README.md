@@ -32,6 +32,8 @@ links. The verdict column is each page's own `## verdict:` line, truncated.
 | [`6bcb69e3c65a…`](sha256-6bcb69e3c65a4bdd4741c8d1ad6c3e45d3cf5b7295226c527c334626ebd64634.md) | QUALIFIED PASS at the manifest layer — by the signed action log this revision created the eight engines (entries 114 and 116, 2026-11-23) and the registrar … | 2026-11-24 |
 | [`5bf11e600e15…`](sha256-5bf11e600e158ef272468c72092be419eb297481e6c860950d712b79f25b6905.md) | QUALIFIED PASS at the manifest layer — for the document and for the one container the signed log still attributes to this revision on gpu03, nginx (created 2026-12-03T08:06:59Z), which forwards only to the E2EE proxy; this page makes no … | 2026-12-09 |
 | [`1c92e074af96…`](sha256-1c92e074af96b33f7dd7d12482c79700fd022d515f80860c1d6612c93e6b6e3d.md) | QUALIFIED PASS at the manifest layer — as a document this revision keeps the decrypted request inside the CVM: nginx hands it to the one E2EE proxy (vllm-proxy-rs 9d2128e9, reviewed, QUALIFIED PASS), and behind it two PD routers … | 2026-12-09 |
+| [`49391737350c…`](sha256-49391737350cf825270d5fdb120aaa4319c67836bf5367d1d7c9661d2fbaea50.md) | QUALIFIED PASS at the manifest layer — a delta review on the audited 1c92e074 text (commit 4a1236e4), 35 hunks, +465/-36, every hunk read and the predecessor's controls re-read against the new text: the delta moves all three … | 2026-12-22 |
+| [`41e6a743c163…`](sha256-41e6a743c1632eedd51f509f64cd35d84079bf77468f5662bb7fff5d80548869.md) | QUALIFIED PASS at the manifest layer — this is the 49391737 text plus a two-hunk delta (+2/-1), both hunks read: the image under the one E2EE proxy becomes vllm-proxy-rs 976f147a (page published in this round, QUALIFIED PASS, signed … | 2026-12-22 |
 
 ## revisions in the log with no page
 

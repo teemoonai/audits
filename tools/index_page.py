@@ -27,6 +27,16 @@ Two guards worth knowing about, both learned from real mistakes:
   makes no privacy claim must not produce an audit link — the app renders links
   as "source reviewed", which would be a claim. The script refuses to gate one.
 
+  A page whose verdict is NOT inconclusive may also be published without a gate,
+  when the maintainer decides a link would claim more than the attestation
+  shows (the pd-router r11 page, 2026-12-22: the logs do not show which router
+  build runs). Such a page says so itself, on a line directly under its verdict:
+
+      ## gate: withheld — <one plain-text sentence: why>
+
+  --validate then reports it as a note, not as a problem. Without the line an
+  ungated page with a verdict class is still a validation failure.
+
   A `sources` pin is only accepted with --commit, and the caller is expected to
   have established it with resolve_identity.py. A bracketed identity is not a
   binding; the app renders `sources` as a VERIFIED digest->commit pin.
@@ -134,6 +144,13 @@ def verdict_of(path):
 # claim. The indexer once shipped one of those as a verdict (2026-10, see the
 # RUNBOOK). A line that reads like a placeholder is refused outright.
 PLACEHOLDER_RE = re.compile(r"\b(TBD|TODO|placeholder|skeleton|pending review|in progress|to be written)\b", re.I)
+
+
+def gate_withheld_of(path):
+    """The reason on the page's own `## gate: withheld — …` line, or None."""
+    with open(os.path.join(REPO_ROOT, record_of(path))) as f:
+        m = re.search(r"^## gate:\s*withheld\s*[—-]\s*(.+)$", strip_fences(f.read()), re.M)
+    return " ".join(m.group(1).split()) if m else None
 
 
 def body_verdict_of(path):
@@ -587,6 +604,10 @@ def validate(idx):
         note = verdicts.get(extra, "")
         why = " (INCONCLUSIVE — correctly ungated)" if "INCONCLUSIVE" in note.upper() else \
               "  <-- ungated: intentional? if not, gate it"
+        withheld = None if "INCONCLUSIVE" in note.upper() else gate_withheld_of(extra)
+        if withheld:
+            print(f"  note: {extra} (gate withheld on the page's own line: {withheld[:100]})")
+            continue
         problems.append(f"page on disk, not gated: {extra}{why}") if "INCONCLUSIVE" not in note.upper() \
             else print(f"  note: {extra}{why}")
     for rel in incident_pages():

@@ -21,6 +21,8 @@ The verdict column is each page's own `## verdict:` line, truncated.
 | file_sha256 | verdict | review |
 |---|---|---|
 | [`d6fa6c19cee1…`](sha256-d6fa6c19cee16495a8cd155adff9efbe29d81019d3e0213a13fac32e98014dbe.md) | QUALIFIED PASS — a new recipe path, first reviewed here in full, and by the signed action log the one file that created all eleven containers on this CVM in a single whole-file up on 2026-12-08T23:22:28Z, so the attested hash describes … | 2026-12-09 |
+| [`381ee72a495a…`](sha256-381ee72a495a7f2e2c9636d5b30b3ff75cbfeb5e7f4196cd391911f5b5ec0fd7.md) | QUALIFIED PASS at the manifest layer — a delta review on the audited d6fa6c19 text (commit d848f608), 12 hunks, +37/-16, every hunk read and the predecessor's findings re-read against the new text: the delta moves the engine image from the … | 2026-12-22 |
+| [`32061c62d548…`](sha256-32061c62d5487fd4629c65b18bc186b7654ec190a452bb2e4221ee2bf55dd4a8.md) | QUALIFIED PASS at the manifest layer — this is the 381ee72a text plus an eight-hunk delta (+11/-7), every hunk read: the engine image becomes nearaidev/sglang 10878688 (v0.5.23-secure-r5 by the file's label; no page in the 2026-12-09 … | 2026-12-22 |
 
 A revision not listed here has not been audited — the teemoon app shows no audit
 link for it (fail-closed by design). `python3 tools/fleet_drift.py` reports which
