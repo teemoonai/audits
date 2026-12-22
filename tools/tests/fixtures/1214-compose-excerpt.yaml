@@ -1,0 +1,87 @@
+# Lines cut from the measured compose ae58532f (DeepSeek V4.1 Flash 1214), 2026-12-22: the anchors, one proxy,
+# two of the eight engines, the router, the GPU exporter and the egress probe. Not a runnable compose.
+x-nvidia: &nvidia
+  runtime: nvidia
+  ipc: host
+
+x-vllm-proxy-common: &vllm-proxy-common
+  image: nearaidev/vllm-proxy-rs@sha256:976f147a195ea17e7632a894767fae18201b5cf0732da5a3a3d89887adf01a7c
+  user: root
+  privileged: true
+
+x-dsv41-engine-common: &dsv41-engine-common
+  <<: *nvidia
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  image: docker.io/nearaidev/vllm@sha256:8cc6db5267e309021be32e1f5e985fd8099b87aaa1ff27ba866a1a934ce8f528
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
+  restart: unless-stopped
+
+services:
+  proxy-dsv41:
+    <<: *vllm-proxy-common
+    container_name: proxy-dsv41
+    environment:
+      - OHTTP_ENABLED=true
+      - VLLM_BACKEND_URLS=http://pd-router-dsv41:9200
+
+  model-vllm-dsv41-p0:
+    <<: *dsv41-engine-common
+    # Pid namespace leader: every engine shares it for CUDA IPC between the prefill and decode ranks.
+    container_name: model-vllm-dsv41-p0
+
+  model-vllm-dsv41-d0:
+    <<: *dsv41-engine-common
+    pid: "service:model-vllm-dsv41-p0"
+    container_name: model-vllm-dsv41-d0
+
+  pd-router-dsv41:
+    image: docker.io/nearaidev/vllm@sha256:2021af68fad4accd24b3d64d404eda7eb73b24eac2f82e20fe7f26903d296dde
+    container_name: pd-router-dsv41
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: "8g"
+    command:
+      - --prefill
+      - model-vllm-dsv41-p0:9100
+      - model-vllm-dsv41-p1:9101
+      - model-vllm-dsv41-p2:9102
+      - model-vllm-dsv41-p3:9103
+      - --decode
+      - model-vllm-dsv41-d0:9104
+      - model-vllm-dsv41-d1:9105
+      - model-vllm-dsv41-d2:9106
+      - model-vllm-dsv41-d3:9107
+      - --host
+      - 0.0.0.0
+      - --port
+
+  dcgm-dsv41:
+    image: nvcr.io/nvidia/k8s/dcgm-exporter@sha256:ed594cf53fe6942e84b07b0740cdcbb249fa4b39cb21feeebf93881ae51f0b5e
+    container_name: dcgm-dsv41
+    command: ["-f", "/etc/dcgm-exporter/nearai-counters.csv"]
+    configs:
+      - source: dcgm_counters
+        target: /etc/dcgm-exporter/nearai-counters.csv
+        mode: 0444
+    runtime: nvidia
+    cap_add:
+      - SYS_ADMIN
+
+  engine-egress-probe:
+    image: curlimages/curl@sha256:d94d07ba9e7d6de898b6d96c1a072f6f8266c687af78a74f380087a0addf5d17
+    container_name: engine-egress-probe
+    restart: "no"
+    networks:
+      - engine-dsv41-pd
+    extra_hosts:
+      - "compose-manager:host-gateway"

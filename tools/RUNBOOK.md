@@ -46,6 +46,18 @@ three-sample sweep itself had missed.
 Exit 2 means stop: no network, or an integrity break. Exit 0 means the drift
 closed by itself.
 
+The sweep's report starts with a MACHINES table: one line per machine with its
+platform and where its parts were read from. An Intel TDX machine is read from
+its signed action log. An AMD SEV-SNP machine (the 1214 and Kimi machines since
+2026-12-22) has no compose-manager and no log: its measured compose is the
+whole stack, so its targets are the measured compose, the guest OS and the
+images that compose names — there is no recipe revision to review. The tool
+checks that compose against the hash the hardware report carries (HOST_DATA),
+and prints on every run what it does not check: AMD's signature, the launch
+measurement behind the guest OS hash, freshness, and the Intel quote. A missing
+log on a machine whose measured compose declares a manager, and any report
+that is neither shape, are integrity breaks (exit 2), not drift.
+
 The targets come out sorted by blast radius: an engine that sees plaintext on
 nine hosts outranks a telemetry sidecar on one. Review images before the
 recipes that name them.

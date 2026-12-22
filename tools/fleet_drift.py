@@ -37,12 +37,39 @@ extracted from it. Every model-layer recipe is fetched at the commit the signed
 action log pins and hash-checked against that log's file_sha256. A mismatch is
 reported as an integrity break, never silently skipped.
 
+PLATFORMS. A report is read as one of two shapes, and the report says which per
+machine. Intel TDX: a non-empty intel_quote. AMD SEV-SNP: no Intel quote, and a
+dstack_attestation holding the 1,184-byte hardware report next to the mr_config
+string. On SEV-SNP the compose hash is followed to the hardware report:
+sha256(app_compose) == info.compose_hash == mr_config.compose_hash, and
+HOST_DATA of the report == sha256("dstack-mr-config-v3:" 00 mr_config). The
+guest OS hash must be the same in info, tcb_info and vm_config and equal
+sha256(checksum_file). Any other shape is an integrity break: a report this
+tool cannot read is never counted as "nothing new".
+
+NO LOG EXPECTED. A machine has no signed action log to read only when BOTH
+hold: its measured compose declares no manager (no service runs a
+compose-manager image or mounts the Docker socket, and the pre-launch script
+does not call docker) AND the report carries no compose_manager_attestation.
+Then the measured compose is the whole stack and the in-scope images are taken
+from it (the 1214 and Kimi machines, 2026-12-22). In every other case a missing
+log is what it always was: an integrity break. A machine whose measured compose
+declares a manager cannot lose its log and pass.
+
+NOT CHECKED. This tool does not verify AMD's signature on the SEV-SNP report,
+does not recompute the launch measurement behind the guest OS hash, and does
+not verify the Intel quote either; the nonce it sends is not compared with the
+one in the evidence, so a recorded answer reads like a fresh one. It compares
+what each machine states with what has a page; it does not prove that hardware
+produced the statement. The report prints this on every run.
+
 EXIT CODES
   0  no drift: everything in-scope and live has a page, and the index is intact
   1  drift: at least one in-scope identity is running unaudited
   2  inconclusive: every host unreachable (any host, with --strict-unreachable),
-     an integrity check failed, or the index is internally broken — nothing may
-     be concluded about coverage
+     an integrity check failed, a report has a shape this tool cannot read, the
+     tool itself failed, or the index is internally broken — nothing may be
+     concluded about coverage
 
 RUNNING, NOT NAMED. near.ai deploys with service-scoped `compose up`, so the
 last compose_up names neither every running container nor the file each one
@@ -64,12 +91,14 @@ Usage:
 """
 
 import argparse
+import base64
 import hashlib
 import json
 import os
 import re
 import sys
 import threading
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -267,7 +296,93 @@ def backend_service_names(yaml, anchors):
                 h = h.split(":")[0].split("/")[0]
                 if h:
                     names.add(h)
+    # One hop is not the whole data path. A terminator may forward to a router
+    # that names the engines in its own command, one `<service>:<port>` item
+    # each; the engines then serve the model although no terminator names them
+    # (2026-12-22, the 1214 machines: pd-router-dsv41 lists eight engines under
+    # --prefill/--decode, and they were classed "device-privilege" for their
+    # GPU runtime). Follow such items from each backend until nothing is added.
+    # Only a bare list item naming a service this file defines counts: a URL in
+    # an environment value (a telemetry endpoint) is not followed.
+    by_name = {}
+    for raw in service_blocks(yaml):
+        b = expand(raw, anchors)
+        by_name[raw.split("\n")[0].strip().rstrip(":")] = b
+        cname = re.search(r"^\s*container_name:\s*[\"']?([^\s\"']+)", b, re.M)
+        if cname:
+            by_name.setdefault(cname.group(1), b)
+    todo = [n for n in names if n in by_name]
+    while todo:
+        for h in re.findall(r"^\s*-\s*[\"']?([A-Za-z0-9][A-Za-z0-9_.\-]*):\d{2,5}[\"']?\s*$", by_name[todo.pop()], re.M):
+            if h in by_name and h not in names:
+                names.add(h)
+                todo.append(h)
     return names
+
+
+def manager_declared(doc):
+    """Does this measured compose declare something that can start containers
+    after the measurement? True when any service runs a compose-manager image
+    (manager, launcher or its collector), when any service mounts the Docker
+    socket or a directory that holds it, or when the manifest's pre-launch
+    script calls docker; None when the document cannot be read well enough to
+    say. Only an explicit False lets a machine go without a signed action log
+    (see NO LOG EXPECTED). The text `compose-manager` alone is not a
+    declaration: the 1214 compose names it in an extra_hosts entry and a log
+    filter, and runs none."""
+    if doc.strip().startswith("{"):
+        try:
+            manifest = json.loads(doc, object_pairs_hook=_no_duplicate_keys)
+        except Exception:
+            return None
+        if manifest.get("runner") != "docker-compose" or not isinstance(manifest.get("docker_compose_file"), str):
+            return None                   # another runner (a script): the compose text is not what starts things
+        if re.search(r"\bdocker\b|compose-manager", str(manifest.get("pre_launch_script") or "")):
+            return True
+    yaml = compose_yaml(doc)
+    blocks = service_blocks(yaml)
+    if not blocks or parse_looks_degenerate(yaml, blocks):
+        return None
+    anchors = anchor_blocks(yaml)
+    for raw in blocks:
+        b = expand(raw, anchors)
+        if "compose-manager" in (block_image(b) or "") or "docker.sock" in b.lower():
+            return True
+        # the socket by way of its directory, short or long volume syntax
+        if re.search(r"^\s*-\s*[\"']?(/|/var|/run|/var/run)/?:", b, re.M) or \
+                re.search(r"^\s*(-\s*)?source:\s*[\"']?(/|/var|/run|/var/run)/?[\"']?\s*$", b, re.M):
+            return True
+    return False
+
+
+def _no_duplicate_keys(pairs):
+    """json object_pairs_hook: a document that states one key twice says two
+    things, and which one the machine acted on is not this tool's guess."""
+    d = dict(pairs)
+    if len(d) != len(pairs):
+        raise ValueError("a key appears twice")
+    return d
+
+
+def _plain(value, n=12):
+    """A value from a report, safe to print on one line of the issue body."""
+    return re.sub(r"[^0-9A-Za-z._:/@+-]", "?", str(value))[:n]
+
+
+def unfixed_images(doc):
+    """Service images the measured compose does not fix by itself: a reference
+    with `${...}` takes its value from the environment the host supplies, so
+    the hash of the file does not say what runs. Where a signed log is read
+    this is the log's business; where the measured file is the whole stack it
+    is an integrity break."""
+    yaml = compose_yaml(doc)
+    anchors = anchor_blocks(yaml)
+    out = []
+    for raw in service_blocks(yaml):
+        m = re.search(r"^\s*image:\s*[\"']?([^\s\"'#]+)", expand(raw, anchors), re.M)
+        if m and "$" in m.group(1):
+            out.append(f"{raw.split(chr(10))[0].strip().rstrip(':')}: {m.group(1)}")
+    return out
 
 
 def parse_looks_degenerate(yaml, blocks):
@@ -536,9 +651,11 @@ def sample_host(domain):
         return {"host": domain, "error": f"attestation HTTP {st}"}
     try:
         rep = json.loads(body)
-    except Exception as e:
-        return {"host": domain, "error": f"undecodable report: {e}"}
-    return analyze_report(domain, rep)
+    except Exception:
+        # The host answered 200 with something that is not a report. That is
+        # not "not serving": it is an answer this tool could not read.
+        return safe_analyze(domain, None)
+    return safe_analyze(domain, rep)
 
 
 def sample_gateway(job):
@@ -565,7 +682,175 @@ def sample_gateway(job):
         return [{"host": domain, "gateway_note": f"gateway list for {model}: undecodable ({e}) — listed enclaves UNCHECKED"}]
     if not entries:
         return [{"host": domain, "gateway_note": f"gateway list for {model}: empty — listed enclaves UNCHECKED"}]
-    return [dict(analyze_report(domain, e), via="gateway") for e in entries if isinstance(e, dict)]
+    listed = [dict(safe_analyze(domain, e), via="gateway") for e in entries if isinstance(e, dict)]
+    if len(listed) != len(entries):
+        listed.append({"host": domain, "gateway_note": f"gateway list for {model}: {len(entries) - len(listed)} of "
+                                                       f"{len(entries)} entries are not objects — those enclaves UNCHECKED"})
+    return listed
+
+
+TDX, SNP, UNKNOWN = "Intel TDX", "AMD SEV-SNP", "unknown"
+NOT_CHECKED = ("NOT CHECKED: AMD's signature on the SEV-SNP hardware report, the launch measurement behind the guest OS "
+               "hash, and whether a report is fresh (nor the Intel quote): this run compares what each machine states, "
+               "it does not prove that hardware said it, or said it today.")
+SNP_REPORT_LEN = 1184
+MR_CONFIG_PREFIX = b"dstack-mr-config-v3:\x00"
+
+
+def _compact(b, o):
+    """SCALE compact integer at offset o -> (value, next offset)."""
+    mode = b[o] & 3
+    if mode == 0:
+        return b[o] >> 2, o + 1
+    if mode == 1:
+        return int.from_bytes(b[o:o + 2], "little") >> 2, o + 2
+    if mode == 2:
+        return int.from_bytes(b[o:o + 4], "little") >> 2, o + 4
+    raise ValueError("big-integer length")
+
+
+def decode_snp_blob(hex_text):
+    """dstack_attestation (hex) -> {"report", "mr_config", "report_data", "config"} as bytes.
+
+    Layout as served by dstack 0.6.8 on the SEV-SNP machines (read 2026-12-22):
+    00, 03 (the SEV-SNP variant), the hardware report, a certificate list, the
+    mr_config string, a runtime-event list, 64 bytes of report data, a config
+    string — lengths as SCALE compact integers. Anything else raises: a blob
+    this function does not account for byte by byte is not evidence it read."""
+    b = bytes.fromhex(hex_text)
+    if b[:2] != b"\x00\x03":
+        raise ValueError(f"header {b[:2].hex()} is not the SEV-SNP variant 0003")
+    n, o = _compact(b, 2)
+    if n != SNP_REPORT_LEN:
+        raise ValueError(f"hardware report of {n} bytes, expected {SNP_REPORT_LEN}")
+    report, o = b[o:o + n], o + n
+    certs, o = _compact(b, o)
+    if certs:
+        raise ValueError("a certificate list this tool does not parse")
+    n, o = _compact(b, o)
+    mr_config, o = b[o:o + n], o + n
+    events, o = _compact(b, o)
+    if events:
+        raise ValueError("runtime events this tool does not parse")
+    report_data, o = b[o:o + 64], o + 64
+    n, o = _compact(b, o)
+    config, o = b[o:o + n], o + n
+    if o != len(b) or len(report) != SNP_REPORT_LEN or len(report_data) != 64:
+        raise ValueError("truncated, or trailing bytes after the last field")
+    return {"report": report, "mr_config": mr_config, "report_data": report_data, "config": config}
+
+
+def platform_of(rep):
+    """Which evidence shape a report has. Intel TDX: a non-empty intel_quote.
+    AMD SEV-SNP: no Intel quote, and either a dstack_attestation or the
+    sev_snp_measurement / mr_config pair in vm_config (the checks that follow
+    then require all of it). Everything else is unknown."""
+    quote = rep.get("intel_quote")
+    if isinstance(quote, str) and quote.strip():
+        return TDX
+    if quote not in (None, ""):
+        return UNKNOWN
+    vm = (rep.get("info") or {}).get("vm_config")
+    try:
+        vm = json.loads(vm) if isinstance(vm, str) else vm
+    except Exception:
+        vm = None
+    blob = rep.get("dstack_attestation")
+    if (isinstance(blob, str) and blob) or (isinstance(vm, dict) and "sev_snp_measurement" in vm and "mr_config" in vm):
+        return SNP
+    return UNKNOWN
+
+
+def snp_evidence(rep, outer):
+    """Integrity notes for a SEV-SNP report: [] when the measured compose, the
+    guest OS hash and the hardware report agree with one another.
+
+    The chain, each link a byte comparison: sha256(app_compose) ==
+    info.compose_hash == tcb_info.compose_hash == mr_config.compose_hash; the
+    mr_config string in vm_config is the one inside dstack_attestation; and
+    HOST_DATA (report bytes 0xC0..0xDF) == sha256("dstack-mr-config-v3:" 00
+    mr_config), hashed over the bytes as served. The guest OS: info, tcb_info
+    and vm_config state one os_image_hash and it is sha256(checksum_file).
+    NOT done here: AMD's signature over the report, and the recomputation of
+    MEASUREMENT that would tie the checksum file to the hardware (NOT_CHECKED)."""
+    notes = []
+    info = rep.get("info") or {}
+    tcb = info.get("tcb_info") or {}
+    try:
+        vm = info.get("vm_config")
+        vm = json.loads(vm) if isinstance(vm, str) else vm
+        mr_text = vm["mr_config"]
+        mr = json.loads(mr_text, object_pairs_hook=_no_duplicate_keys)
+        if not isinstance(mr, dict) or not isinstance(mr_text, str):
+            raise ValueError("mr_config is not a JSON object in a string")
+    except Exception as e:
+        return [f"SEV-SNP: vm_config.mr_config unreadable ({type(e).__name__}) — the compose hash is bound to nothing"]
+
+    want = hashlib.sha256(outer.encode()).hexdigest() if outer else None
+    hashes = {"info.compose_hash": info.get("compose_hash"), "tcb_info.compose_hash": tcb.get("compose_hash"),
+              "mr_config.compose_hash": mr.get("compose_hash")}
+    for name, got in hashes.items():
+        if not want or got != want:
+            notes.append(f"SEV-SNP: {name} {_plain(got)} is not sha256(app_compose) {_plain(want)} — "
+                         f"the manifest is not the measured one")
+    if mr.get("version") != 3:
+        notes.append(f"SEV-SNP: mr_config version {_plain(mr.get('version'))}, this tool reads version 3")
+    for key in ("app_id", "instance_id"):
+        if mr.get(key) != info.get(key):
+            notes.append(f"SEV-SNP: mr_config.{key} is not info.{key} — the report describes another machine")
+
+    os_hashes = {info.get("os_image_hash"), tcb.get("os_image_hash"), vm.get("os_image_hash")}
+    try:
+        checksum = base64.b64decode(json.loads(vm["sev_snp_measurement"])["checksum_file"], validate=True)
+        os_hashes.add(hashlib.sha256(checksum).hexdigest())
+    except Exception as e:
+        notes.append(f"SEV-SNP: vm_config.sev_snp_measurement.checksum_file unreadable ({type(e).__name__})")
+    if len(os_hashes) != 1 or None in os_hashes:
+        notes.append("SEV-SNP: the guest OS hash differs between info, tcb_info, vm_config and "
+                     "sha256(checksum_file) — the OS identity is not the stated one")
+
+    blob = rep.get("dstack_attestation")
+    if not (isinstance(blob, str) and blob):
+        notes.append("SEV-SNP: no hardware report in the answer (dstack_attestation) — the compose hash is bound to nothing")
+        return notes
+    try:
+        ev = decode_snp_blob(blob)
+    except Exception as e:
+        notes.append(f"SEV-SNP: dstack_attestation unreadable ({type(e).__name__}) — the compose hash is bound to nothing")
+        return notes
+    report = ev["report"]
+    if ev["mr_config"] != mr_text.encode():
+        notes.append("SEV-SNP: the mr_config inside dstack_attestation is not vm_config.mr_config")
+    if report[0xC0:0xE0] != hashlib.sha256(MR_CONFIG_PREFIX + ev["mr_config"]).digest():
+        notes.append("SEV-SNP: HOST_DATA of the hardware report is not the hash of mr_config — "
+                     "the compose hash is not the one the hardware report carries")
+    if ev["report_data"] != report[0x50:0x90]:
+        notes.append("SEV-SNP: report data beside the hardware report differs from the report's own")
+    if not 2 <= int.from_bytes(report[0:4], "little") <= 5:
+        notes.append(f"SEV-SNP: hardware report version {int.from_bytes(report[0:4], 'little')} (this tool reads 2..5)")
+    if int.from_bytes(report[8:16], "little") >> 19 & 1:
+        notes.append("SEV-SNP: the guest policy allows debugging — the host can read this machine's memory")
+    if int.from_bytes(report[0x30:0x34], "little") != 0:
+        notes.append("SEV-SNP: hardware report not requested at VMPL 0")
+    return notes
+
+
+def safe_analyze(domain, rep):
+    """analyze_report, with a failure of this tool turned into an integrity
+    note for that host. An exception would end the run with Python's exit
+    status 1, which the workflow reads as "drift"; "could not read" must read
+    as inconclusive."""
+    try:
+        if not isinstance(rep, dict):
+            raise ValueError("not a JSON object")
+        return analyze_report(domain, rep)
+    except Exception as e:
+        info = rep.get("info") if isinstance(rep, dict) else None
+        return {"host": domain, "model": None, "images": {}, "compose_hash": None, "os": None, "recipe": None,
+                "recipes": [], "manager": None, "warnings": [], "leftover_images": {}, "leftover_recipes": [],
+                "leftover": [], "platform": UNKNOWN, "parts_from": "nothing",
+                "instance": _plain(info.get("instance_id"), 64) if isinstance(info, dict) and info.get("instance_id") else None,
+                "integrity": [f"report could not be analyzed ({type(e).__name__}) — nothing read from this machine"]}
 
 
 def analyze_report(domain, rep):
@@ -575,7 +860,9 @@ def analyze_report(domain, rep):
     out = {"host": domain, "model": rep.get("model_name"), "images": {},
            "compose_hash": info.get("compose_hash"), "os": info.get("os_image_hash"),
            "recipe": None, "recipes": [], "manager": None, "integrity": [], "warnings": [],
-           "leftover_images": {}, "leftover_recipes": [], "leftover": []}
+           "leftover_images": {}, "leftover_recipes": [], "leftover": [],
+           "platform": platform_of(rep), "parts_from": "signed action log",
+           "instance": _plain(info.get("instance_id"), 64) if info.get("instance_id") else None}
 
     outer = tcb.get("app_compose") or ""
     if not outer:
@@ -586,6 +873,12 @@ def analyze_report(domain, rep):
         imgs, warns = in_scope_images(outer)
         out["images"].update(imgs)
         out["integrity"] += [f"outer compose: {w}" for w in warns]
+
+    if out["platform"] == SNP:
+        out["integrity"] += snp_evidence(rep, outer)
+    elif out["platform"] == UNKNOWN:
+        out["integrity"].append("unrecognized evidence shape: neither an Intel quote nor an AMD SEV-SNP report — "
+                                "what this machine runs was NOT established")
 
     acts = ((rep.get("compose_manager_attestation") or {}).get("actions")) or []
 
@@ -600,6 +893,21 @@ def analyze_report(domain, rep):
 
     ups = [a for a in acts if a.get("action") == "compose_up"]
     if not ups:
+        # NO LOG EXPECTED only when the measured compose declares no manager AND
+        # the report carries no manager attestation. The first half is read from
+        # the compose whose hash was just checked, so a machine that has a
+        # manager cannot drop its log and take this branch: its compose still
+        # declares one, and a compose that does not is another measured hash.
+        out["parts_from"] = "nothing"
+        if (outer and not out["integrity"] and out["platform"] in (TDX, SNP)
+                and manager_declared(outer) is False and not rep.get("compose_manager_attestation")):
+            loose = unfixed_images(outer)
+            if loose:
+                out["integrity"].append("no signed action log, and the measured compose leaves image(s) to the "
+                                        f"host's environment: {'; '.join(loose)[:200]} — what runs is NOT established")
+            else:
+                out["parts_from"] = "measured compose (declares no manager; no log to read)"
+            return out
         out["integrity"].append("no compose_up in the signed action log — model layer UNCHECKED")
         return out
 
@@ -701,6 +1009,7 @@ def main():
     live_images, live_measured, live_os, live_recipes = defaultdict(set), defaultdict(set), defaultdict(set), defaultdict(set)
     unreachable, integrity, warnings, swaps = defaultdict(set), [], [], {}
     leftover_recipes, leftover_images = defaultdict(set), defaultdict(set)
+    machines = {}          # instance id (or host, when the report states none) -> what was read from it
     for r in gw_notes:
         warnings.append((r["host"].split(".")[0], r["gateway_note"]))
     for r in results:
@@ -708,6 +1017,17 @@ def main():
         if r.get("error"):
             unreachable[host].add(r["error"])
             continue
+        m = machines.setdefault(r.get("instance") or f"(no instance id) {host}",
+                                {"platforms": set(), "hosts": set(), "models": set(), "parts_from": set(),
+                                 "measured": set(), "os": set(), "seen": set(), "images": {}})
+        m["platforms"].add(r.get("platform") or UNKNOWN)
+        m["hosts"].add(host)
+        m["parts_from"].add(r.get("parts_from") or "nothing")
+        m["seen"].add("gateway list" if r.get("via") == "gateway" else "direct")
+        m["images"].update(r.get("images") or {})
+        for key, val in (("models", r.get("model")), ("measured", r.get("compose_hash")), ("os", r.get("os"))):
+            if val:
+                m[key].add(_plain(val, 80))
         for note in r["integrity"]:
             integrity.append((host, note))
         for note in r.get("warnings") or []:
@@ -729,6 +1049,17 @@ def main():
             live_os[r["os"]].add(host)
         if r["recipe"] and not r.get("recipes"):
             live_recipes[r["recipe"]].add(host)
+
+    for iid, m in sorted(machines.items()):
+        if len(m["platforms"]) > 1:
+            integrity.append((sorted(m["hosts"])[0], f"machine {iid[:12]} answered with more than one evidence shape "
+                                                     f"({', '.join(sorted(m['platforms']))})"))
+    machine_rows = [{"instance": iid, "platform": " / ".join(sorted(m["platforms"])),
+                     "parts_from": "; ".join(sorted(m["parts_from"])), "seen": sorted(m["seen"]),
+                     "measured": sorted(m["measured"]), "os": sorted(m["os"]),
+                     "hosts": sorted(m["hosts"]), "models": sorted(m["models"]),
+                     "images": [{"id": i, "role": role, "page": audited_image(idx, i)} for i, role in sorted(m["images"].items())]}
+                    for iid, m in sorted(machines.items(), key=lambda kv: (sorted(kv[1]["platforms"]), sorted(kv[1]["hosts"]), kv[0]))]
 
     ack = load_acknowledged()
     unaudited, unobserved, broken, known = [], [], [], []
@@ -791,6 +1122,17 @@ def main():
     print("=" * W)
     print(f"fleet drift — {len(domains)} hosts advertised, {args.samples} sample(s) each")
     print("=" * W)
+    print(f"\nMACHINES — platform, and where the parts were read from  ({len(machine_rows)})")
+    for m in machine_rows or [None]:
+        if m is None:
+            print("  none answered")
+            continue
+        print(f"  {m['instance'][:12]:<12}  {m['platform']:<11}  measured {', '.join(x[:8] for x in m['measured']) or '?'}"
+              f"  os {', '.join(x[:8] for x in m['os']) or '?'}  — parts from: {m['parts_from']}")
+        more = f" (+{len(m['hosts']) - 6} more)" if len(m["hosts"]) > 6 else ""
+        print(f"{'':16}{', '.join(m['hosts'][:6])}{more}"
+              f"  [{' + '.join(m['seen'])}]")
+    print(f"\n{NOT_CHECKED}")
     if unreachable:
         print("\nADVERTISED BUT NOT SERVING (not a coverage gap):")
         for h, errs in sorted(unreachable.items()):
@@ -849,6 +1191,7 @@ def main():
     if args.json:
         with open(args.json, "w") as f:
             json.dump({"hosts": len(domains), "samples": args.samples,
+                       "machines": machine_rows, "not_checked": NOT_CHECKED,
                        "unreachable": {k: sorted(v) for k, v in unreachable.items()},
                        "integrity": [{"host": h, "note": n} for h, n in integrity],
                        "warnings": [{"host": h, "note": n} for h, n in warnings],
@@ -866,7 +1209,15 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # A failure of the tool itself must not leave with Python's status 1: the
+    # workflow reads 1 as "drift found". Could not tell is 2.
+    try:
+        code = main()
+    except Exception:
+        traceback.print_exc(file=sys.stdout)
+        print("\nFATAL: the check itself failed — nothing may be concluded from this run")
+        code = 2
+    sys.exit(code)
 
 
 # ---------------------------------------------------------------------------
