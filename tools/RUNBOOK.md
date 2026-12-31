@@ -99,6 +99,9 @@ The brief must contain:
 - the deployed launch command and env, quoted from the attested compose
 - "walk [`notes/audit-surface.md`](/notes/audit-surface.md); report anything you
   could not reach under *Not traced*"
+- for a proxy or an engine, the second question: can an outside request make this
+  program run code, or reach a control route? Keep the answer in
+  [`notes/outside-requests.md`](/notes/outside-requests.md) current
 - **write the page to disk as soon as findings exist, refine in place** — this is
   what saved three pages when an agent died mid-run
 - return a short summary, not the page text

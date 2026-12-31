@@ -32,11 +32,11 @@
       "closes_when": "near.ai or Levanto publishes the image's source or a build attestation that lets it be reviewed; or the container no longer runs on a CVM that serves teemoon-reachable models; or the digest stops being named by a running recipe revision."
     },
     {
-      "id": "docker.io/nearaidev/vllm@sha256:5c7d2d62408e22feddbf58b8beb75f48009d56431f87c485da686950882efe13",
+      "id": "docker.io/nearaidev/vllm@sha256:c9e19381540cac92fad8569430fb7769fc401a7c385c8d0ee836e82eecdca3e6",
       "kind": "image",
-      "since": "2026-12-22",
-      "reason": "The engine of the two AMD SEV-SNP machines the gateway lists for moonshotai/kimi-k3.1-pro and its abliterated twin (measured config 97bd7c46). A new engine line: vLLM from the upstream kimi-k31 branch plus a 35-patch near.ai series. Its identity is established (signed build provenance verified offline 2026-12-22, patched files byte-compared with the public recipe), but the review was scoped: the series was swept for log and print calls and read only where a call or a deployed flag pointed, and the upstream base was read for seven checklist items. The page is INCONCLUSIVE on coverage and makes no privacy claim for the code that was not read, so it is not gated. The maintainer's call, 2026-12-22: publish the page without a gate.",
-      "page": "images/docker.io/nearaidev/vllm/sha256-5c7d2d62408e22feddbf58b8beb75f48009d56431f87c485da686950882efe13.md",
+      "since": "2026-12-31",
+      "reason": "The engine of the two AMD SEV-SNP machines the gateway lists for moonshotai/kimi-k3.1-pro and its abliterated twin (measured config 64d4fba4). Revision 6 of the kimi-k31 line, 39 near.ai patches; it replaces 5c7d2d62, which no measured config names any more. Its identity is established (signed build provenance verified 2026-12-31, all 130 patched vllm files reproduced), and the changes over revision 5 were read except the bodies of the new GPU kernels, but the route handlers, the data-parallel executor and parts of the older patches were not. The page is INCONCLUSIVE on coverage and makes no privacy claim for the code that was not read, so it is not gated.",
+      "page": "images/docker.io/nearaidev/vllm/sha256-c9e19381540cac92fad8569430fb7769fc401a7c385c8d0ee836e82eecdca3e6.md",
       "gated_in_index": false,
       "closes_when": "the engine is reviewed in full (the patch series and the upstream base on the audit surface) and the page carries a verdict class that can be gated; or the digest stops being named by a measured config of a machine that serves a model."
     }

@@ -29,4 +29,6 @@ The E2EE terminator: decrypts client requests inside the model enclave and forwa
 - `sha256:b1b4ae8e…` (tag `prod-20261215-23ab190`): named for the E2EE proxies by recipe revisions `49391737`, `e6cdbfaa` and `381ee72a` and, by the signed logs, running from 2026-12-16 until the proxies were re-created on 2026-12-17 and 12-18 (about 61 hours on the GLM machine, about 40 hours on the DeepSeek 1017 and Qwen3.8 machines). Its commit `23ab190` is inside the range the `976f147a` page read; the image itself was not tied to that commit.
 - `sha256:12616d83…` (`prod-20261211-c8010b3`) and `sha256:5e693c0e…` (`prod-20261211-dfe2c37`): on Docker Hub; named by no measured config or attributed revision seen on 2026-12-22. Whether they ran between 2026-12-11 and 2026-12-16 is not known from the retained logs.
 
+What an outside request can make this proxy do: [notes/outside-requests.md](/notes/outside-requests.md), read for `da494a7d` on 2026-12-31.
+
 A build not listed here has not been audited - the teemoon app shows no audit link for it (fail-closed by design).
