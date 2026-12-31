@@ -128,8 +128,22 @@ jobs:
             echo "<sub>run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}</sub>"
           } > body.md
 
+          # A comment mails the owner, so an unchanged list must not post one.
+          # The key is the list of unaudited identities plus the exit code.
+          KEY=$(python3 tools/drift_key.py drift.json "${EXIT}")
+          echo "<!-- drift-key: ${KEY} -->" >> body.md
           if [ -n "${EXISTING}" ]; then
-            gh issue comment "${EXISTING}" --body-file body.md
+            LAST=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${EXISTING}/comments?per_page=100" \
+                     --jq '.[].body' | grep -o 'drift-key: [0-9a-f]*' | tail -1 | cut -d' ' -f2 || true)
+            if [ -z "${LAST}" ]; then
+              LAST=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${EXISTING}" --jq '.body // ""' \
+                       | grep -o 'drift-key: [0-9a-f]*' | tail -1 | cut -d' ' -f2 || true)
+            fi
+            if [ "${LAST}" = "${KEY}" ]; then
+              echo "same list as the last report on #${EXISTING}; no comment"
+            else
+              gh issue comment "${EXISTING}" --body-file body.md
+            fi
           else
             # The label must exist before anything asks for it, and a fresh clone
             # of this repo has only GitHub's defaults. --force makes this a no-op
