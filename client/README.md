@@ -4,7 +4,7 @@
 
 The audit of the newest release of each app. Each page opens with its verdict.
 
-- **iPhone 1.3.0 (77)**: [`v1.3.0` → `eb2426a`](teemoon-ios/v1.3.0-eb2426a.md). QUALIFIED-PASS.
+- **iPhone 1.3.1 (78)**: [`v1.3.1` → `05b9ed0`](teemoon-ios/v1.3.1-05b9ed0.md). QUALIFIED-PASS.
 - **Android 1.3.1 (3923)**: [`v1.3.1-3923` → `860b89d`](teemoon-android/v1.3.1-3923-860b89d.md). QUALIFIED-PASS.
 
 Every earlier release is listed below, under its platform.
@@ -55,6 +55,7 @@ with its own lineage below.
 Each line: the App Store release, its page (named by tag and commit) and the verdict with the
 findings still open. Each page gives the full verdict, how it was reviewed and every finding.
 
+- **1.3.1 (78)**: [`v1.3.1` → `05b9ed0`](teemoon-ios/v1.3.1-05b9ed0.md). QUALIFIED-PASS; 2 MEDIUM and 12 LOW open.
 - **1.3.0 (77)**: [`v1.3.0` → `eb2426a`](teemoon-ios/v1.3.0-eb2426a.md). QUALIFIED-PASS; 2 MEDIUM and 11 LOW open.
 - **1.2.1 (74)**: [`v1.2.1` → `980356a`](teemoon-ios/v1.2.1-980356a.md). QUALIFIED-PASS; 1 MEDIUM and 7 LOW open.
 - **1.2.0 (73)**: [`v1.2.0` → `a46527f`](teemoon-ios/v1.2.0-a46527f.md). QUALIFIED-PASS; 1 MEDIUM and 4 LOW open.
