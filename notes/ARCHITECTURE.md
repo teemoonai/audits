@@ -48,7 +48,7 @@ flowchart TB
     end
 
     subgraph ext["Outside the TEE boundary"]
-        PG[("External Postgres — /v1/responses only")]
+        PG[("External Postgres — saved conversations, API since retired")]
         DDC["Datadog us3 · near.ai telemetry"]
         BRAVE["Brave Search (opt-in)"]
         HF["HuggingFace (weights, startup)"]
@@ -93,7 +93,7 @@ is confined to your device and the two model-node containers *behind* that nginx
 | **Your device** | teemoon iOS app | Yes — it composes the prompt and decrypts the reply (structural, both ends of E2EE); it is also the only place your provider keys live, which the [client audit](/client/README.md) asks about first |
 | **Gateway CVM** | `cvm-ingress`, `cloud-api`, `dstack-vpc-client` + service-mesh, datadog/otel sidecars | **E2EE path: no** (ciphertext only). Degraded path: yes, as pass-through |
 | **Model node CVM** | `compose-manager` (+ launcher), `vllm-proxy-rs`, inner `nginx`, **SGLang engine**, `dstack-vpc`, datadog/otel sidecars | `vllm-proxy-rs` decrypts → **SGLang** is where plaintext legitimately lives. `compose-manager` deploys code but never sees messages |
-| **Outside the TEE** | External Postgres, Datadog `us3`, `telemetry.infra.near.ai`, Brave, HuggingFace | Postgres: only `/v1/responses` (teemoon never calls it). Telemetry: metadata/logs, verified content-free. Brave: opt-in search query. HF: weights in |
+| **Outside the TEE** | External Postgres, Datadog `us3`, `telemetry.infra.near.ai`, Brave, HuggingFace | Postgres: only `/v1/responses` (teemoon never calls it; near.ai says it no longer stores them, see section 5). Telemetry: metadata/logs, verified content-free. Brave: opt-in search query. HF: weights in |
 
 The mesh between the two CVMs is a **WireGuard tunnel with an RA-TLS mTLS layer
 on top**, admitted through a Headscale control plane — see
@@ -173,7 +173,7 @@ image's file; the one-line answers:
 |---|---|---|---|
 | teemoon (device) | Logs / at-rest store / egress / renderer / URL cache | QUALIFIED-PASS (1 HIGH fixed pre-publish; 1 MEDIUM — the near.ai key at rest in the shared URL cache, found by running 1.0.2 — fixed in 1.0.3 and measured closed, again at 1.0.4; 2 LOW, both since 1.0: user-edited system prompt in UserDefaults, and reply text in three unfenced log statements, found at 1.0.4; 1 INFO at 1.0.4: a truncated key hash in a saved model list) | A **no-tap markdown-image auto-fetch** in the transcript renderer, driven by assistant-authored content, could have exfiltrated reply-side plaintext over a URLSession outside the E2EE transport — found and fixed pre-publish (renderer `imageURL` strip + a non-fetching attachment loader). At-rest store **and** the FTS search sidecar are encrypted (`completeUnlessOpen`) + backup-excluded; no telemetry SDKs; key copy confined to a concealed, expiring pasteboard. The Siri/Shortcuts entry fails closed (`RequestLLMIntent` → `session.sendPolicy`, teemoon-ios `846dc5c`). Residual by design: an unattested provider is plaintext by definition. Pinned to App Store 1.0.3 (`7edcb55`); the device has its own map, method and per-release pages under [`/client/`](/client/ARCHITECTURE.md) | [teemoon iOS client](/notes/teemoon-ios-plaintext-audit.md) · [client map](/client/ARCHITECTURE.md) |
 | cvm-ingress (degraded only) | Access logs / body spool | PRIVATE (qualified) | Logs are metadata-only; but request bodies >16 KB transiently spool to nginx temp files (`proxy_request_buffering` left on) | cvm-ingress |
-| cloud-api (degraded only) | Logs / persistence | PRIVATE (stateless) / LEAKS (stateful) | Stateless `/v1/chat/completions` stores no content; stateful `/v1/responses` persists to external Postgres and ignores `store:false` (teemoon never calls it) | cloud-api — gateway-side, out of this repo's scope rule |
+| cloud-api (degraded only) | Logs / persistence | PRIVATE (stateless) / LEAKS (stateful) | Stateless `/v1/chat/completions` stores no content; stateful `/v1/responses` persisted to external Postgres and ignored `store:false` (changed since, according to near.ai, see section 5) (teemoon never calls it) | cloud-api — gateway-side, out of this repo's scope rule |
 | mesh (transit) | Capture / weak admission | PRIVATE (structural caveats) | WireGuard+mTLS, no content logged; caveats are peer-admission and a pre-send app_id check | dstack-vpc |
 | vllm-proxy-rs (decrypts) | Logs / cache / egress | PRIVATE (2 opt-in egress) | Content-free logs/cache by construction; Fusion + Brave widen egress only when opted in | [inference-proxy](/images/docker.io/nearaidev/vllm-proxy-rs/sha256-b183677a5d32267539b9b21ec45327a4f3be0a013afeb608c68c4d76e9472e36.md) |
 | SGLang (the model) | Request logging / disk / egress | PRIVATE at deployed flags | Request logging off, KV cache RAM-only; 2 rare content-bearing log lines (watchdog stall, tool-parser warning) | [sglang](/images/docker.io/lmsysorg/sglang/sha256-aac6b242680daeb74d2ab1d85f70575357552d7d165d2e5d30eb362797db54a1.md) |
@@ -198,7 +198,9 @@ Distilled from the whole path (details in the per-image files):
    which is verified, and which an operator can't change without altering the
    hardware measurement. Any future `debug!(body)` or `--log-requests` inside these
    services would silently exfiltrate to a third party.
-2. **The external Postgres is outside the seal.** The `/v1/responses` /
-   `/v1/conversations` API persists conversation data to a database beyond the TEE
-   boundary. teemoon never calls it (it uses stateless `/v1/chat/completions`), but
-   any adopter of that API must treat it as a first-class privacy decision.
+2. **Saved conversations (updated 2026-12-31).** near.ai used to keep conversations
+   sent through `/v1/responses` and `/v1/conversations` in a database outside the
+   TEE. [Its docs](https://docs.near.ai/cloud/guides/stateless-responses#retired-apis)
+   now say `/v1/conversations` is retired, `/v1/responses` no longer stores
+   conversations, and records saved earlier were not deleted by the change. We have
+   not checked this ourselves. teemoon calls neither.
