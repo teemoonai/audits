@@ -35,7 +35,7 @@ every page has an `.evidence.md` file beside it with the full record.
 ## what is covered
 
 - **the apps:** each public release, by its tag and commit. the source is read, and each page says whether the app was also built and run. [method](client/method.md) · [architecture](client/ARCHITECTURE.md), which still describes iPhone 1.0.4
-- **near.ai:** only what can reach your decrypted message, by the fingerprint the hardware attests. that is the software that decrypts it or runs the model, tools with enough privilege to read it, and the operating system. [method](notes/method.md) · [architecture](notes/ARCHITECTURE.md), which describes the servers as of July 2026
+- **near.ai:** only what can reach your decrypted message, by the fingerprint the hardware attests. that is the software that decrypts it or runs the model, tools with enough privilege to read it, and the operating system. [method](notes/method.md) · [architecture](notes/ARCHITECTURE.md)
 - **not covered:** near.ai's gateway, which relays sealed messages it has no key to open, and helper services that never see your text.
 
 ## check it yourself

@@ -1,206 +1,78 @@
-> **teemoonai/audits** - deployment architecture + cleartext hot path.
-> From the teemoon privacy-audit run of 2026-07-15. Method: [/notes/method.md](/notes/method.md).
+# where your message goes on near.ai's servers
 
-# Inference-Path Architecture — Deployment & Cleartext Hot Path
+this page follows one end-to-end encrypted message from teemoon through near.ai. it shows which programs can read it, and what could carry it out. it describes the servers as of 31 december 2026. it rests on [source reviews](method.md), and the audit pages it links to are the record.
 
-A birds-eye map of the near.ai confidential-inference deployment: which images
-run where, how they are connected, and — the load-bearing question for privacy —
-**where your message plaintext (cleartext) actually exists** as it travels from
-the teemoon app to the model and back.
-
-> Companion to the per-image audits in this folder and to the method in
-> [`/notes/method.md`](/notes/method.md). Scope (image → source commit) was
-> re-derived from live attestation on 2026-07-15; see [`/README.md`](/README.md).
-
----
-
-## 1. The two sealed machines
-
-Everything server-side runs inside **two hardware-sealed confidential VMs (CVMs)**
-— Intel TDX enclaves whose contents are measured and remotely attestable. The
-host operator cannot read enclave memory; the audit's job is to confirm the code
-*inside* each enclave does not copy plaintext to somewhere the operator (or a
-third party) *can* read.
+## the path
 
 ```mermaid
 flowchart TB
-    subgraph client["teemoon iOS client (your device)"]
-        APP["Chat UI · E2EE encrypt/decrypt · on-device attestation verify · holds your provider keys"]
+    PHONE["your phone<br/>checks the machine, seals the message"]
+    GW["cloud-api<br/>near.ai's gateway, passes it on sealed"]
+    subgraph ENC["model machine, a hardware enclave"]
+        NGX["nginx<br/>passes it on sealed"]
+        PROXY["vllm-proxy-rs<br/>opens the message, seals the reply"]
+        ROUTER["pd-router<br/>splits the work between engines"]
+        SPLIT["vllm engines<br/>GLM and DeepSeek"]
+        SINGLE["vllm or sglang engine<br/>Kimi and Qwen"]
+        LOGS["otelcol-contrib<br/>collects the logs"]
     end
-
-    subgraph gw["GATEWAY CVM (sealed TDX enclave)"]
-        ING["cvm-ingress (nginx · TLS termination)"]
-        API["cloud-api (API router)"]
-        VPCC["dstack-vpc-client + service-mesh"]
-        DD1["datadog-agent · otelcol (log/metric sidecars)"]
-        ING --> API --> VPCC
-    end
-
-    subgraph mn["MODEL NODE CVM (sealed TDX enclave)"]
-        CM["compose-manager (+ launcher) — deployer"]
-        PROXY["vllm-proxy-rs (inference-proxy) — DECRYPTS here"]
-        NGX["inner nginx"]
-        SGL["SGLang engine (the model)"]
-        VPCS["dstack-vpc (mesh)"]
-        DD2["datadog-agent · otelcol"]
-        VPCS --> NGX --> PROXY --> SGL
-        CM -.->|deploys| SGL
-    end
-
-    subgraph ext["Outside the TEE boundary"]
-        PG[("External Postgres — saved conversations, API since retired")]
-        DDC["Datadog us3 · near.ai telemetry"]
-        BRAVE["Brave Search (opt-in)"]
-        HF["HuggingFace (weights, startup)"]
-    end
-
-    subgraph attest["Attestation services (client-driven)"]
-        PCS["Intel PCS"]
-        NRAS["NVIDIA NRAS"]
-        SIG["Sigstore / GitHub"]
-    end
-
-    APP -->|"TLS · ciphertext (E2EE)"| ING
-    VPCC ==>|"WireGuard + mTLS mesh"| VPCS
-    API -.->|"responses API only"| PG
-    DD1 --> DDC
-    DD2 --> DDC
-    SGL -.->|"startup only"| HF
-    PROXY -.->|"search query, opt-in"| BRAVE
-    APP -.->|"verify quotes/collateral"| PCS
-    APP -.-> NRAS
-    APP -.-> SIG
-
-    classDef plaintext fill:#fde68a,stroke:#d97706,color:#000
-    classDef ciphertext fill:#bfdbfe,stroke:#2563eb,color:#000
-    class SGL,PROXY,APP plaintext
-    class ING,API,VPCC,VPCS,NGX ciphertext
+    TEL["near.ai telemetry"]
+    PHONE -->|sealed| GW -->|sealed| NGX -->|sealed| PROXY
+    PROXY -->|readable| ROUTER -->|readable| SPLIT
+    PROXY -->|readable| SINGLE
+    PROXY -.->|log lines| LOGS
+    ROUTER & SPLIT & SINGLE -.-> LOGS
+    LOGS -.-> TEL
+    classDef reads fill:#fde68a,stroke:#d97706,color:#000
+    classDef sealed fill:#bfdbfe,stroke:#2563eb,color:#000
+    class PHONE,PROXY,ROUTER,SPLIT,SINGLE reads
+    class GW,NGX sealed
+    style ENC fill:none,stroke:#888
 ```
 
-**Yellow = a process that handles your plaintext.** Blue = a process that, on the
-path teemoon uses, only ever sees ciphertext. Note that on the **E2EE path the
-entire gateway CVM is blue**, and so is the inner `nginx` — it terminates only the
-transport TLS while the E2EE/OHTTP payload stays sealed to the model key. Plaintext
-is confined to your device and the two model-node containers *behind* that nginx:
-`vllm-proxy-rs` (which decrypts) and `SGLang`.
+yellow can read your message. blue only carries it sealed. the reply comes back the same way, sealed to your phone.
 
----
+a message takes one of the two branches, depending on the model. GLM and DeepSeek use separate engines to read the prompt and to write the reply, and `pd-router` passes the message between them. the other models run in one engine, so they need no router.
 
-## 2. What runs in each place
+## who can read it
 
-| Location | Images / components | Sees your plaintext? |
+| program | what it does with your message | audit |
 |---|---|---|
-| **Your device** | teemoon iOS app | Yes — it composes the prompt and decrypts the reply (structural, both ends of E2EE); it is also the only place your provider keys live, which the [client audit](/client/README.md) asks about first |
-| **Gateway CVM** | `cvm-ingress`, `cloud-api`, `dstack-vpc-client` + service-mesh, datadog/otel sidecars | **E2EE path: no** (ciphertext only). Degraded path: yes, as pass-through |
-| **Model node CVM** | `compose-manager` (+ launcher), `vllm-proxy-rs`, inner `nginx`, **SGLang engine**, `dstack-vpc`, datadog/otel sidecars | `vllm-proxy-rs` decrypts → **SGLang** is where plaintext legitimately lives. `compose-manager` deploys code but never sees messages |
-| **Outside the TEE** | External Postgres, Datadog `us3`, `telemetry.infra.near.ai`, Brave, HuggingFace | Postgres: only `/v1/responses` (teemoon never calls it; near.ai says it no longer stores them, see section 5). Telemetry: metadata/logs, verified content-free. Brave: opt-in search query. HF: weights in |
+| **`vllm-proxy-rs`**, the E2EE proxy | opens it, passes it to the model, seals the reply | [qualified pass](/images/docker.io/nearaidev/vllm-proxy-rs/sha256-da494a7dc83f9e686d1f0d5b3d4fdf493d58e4a9bc8d7a442c74d3635c273a90.md). some Intel machines may still run the [build before it](/images/docker.io/nearaidev/vllm-proxy-rs/sha256-976f147a195ea17e7632a894767fae18201b5cf0732da5a3a3d89887adf01a7c.md), also a qualified pass |
+| **`pd-router`**, the router | picks an engine and holds each request in memory | private: [GLM](/images/docker.io/nearaidev/vllm/sha256-31b7132522d413e3d5f338511193ca0543613e3ce2a8ba1bb2898c854e117722.md), [DeepSeek on AMD](/images/docker.io/nearaidev/vllm/sha256-2021af68fad4accd24b3d64d404eda7eb73b24eac2f82e20fe7f26903d296dde.md) and [on Intel](/images/docker.io/nearaidev/vllm/sha256-8546fff84d0c8acfd3c3f1dbbc8167f68ea51178fd18e2bdb85087abe29d21ea.md), where the logs don't show if that build is the one running |
+| **`vllm`**, an engine | runs GLM, DeepSeek and Qwen3-VL | [GLM 5.3 Flash](/images/docker.io/nearaidev/vllm/sha256-02c3e567b3b2a66b430c1b442f1fce2be1fc18db0d2146663672092d2e9b17c8.md), [Qwen3-VL](/images/docker.io/nearaidev/vllm/sha256-2d0f065eff326629b3e8938e36b1b31b1541b8b9b9c0f2ae85da68c12be20f05.md) and DeepSeek V4.1 Flash on [Intel](/images/docker.io/nearaidev/vllm/sha256-50d68ba008bc45ee43a76f8d066554c875f67e0a4d229d4b77d24da5e13f9d19.md) and [AMD](/images/docker.io/nearaidev/vllm/sha256-b7e44729d177883893fe460c8c203a2f15b72ba679bdd3cfa7d085d286f9083c.md): qualified pass |
+| **`vllm`**, a newer build | runs Kimi K3.1 Pro | [no verdict](/images/docker.io/nearaidev/vllm/sha256-c9e19381540cac92fad8569430fb7769fc401a7c385c8d0ee836e82eecdca3e6.md): only part of its code was read |
+| **`sglang`**, an engine | runs Qwen3.6 and Qwen3.8 | [leaks](/images/docker.io/nearaidev/sglang/sha256-108786883c74227b4ef03bda5964937851d4c60d357156214c0a21cd6a05bec5.md), for image generation only. no path was found that keeps Qwen chat text |
+| **dstack**, the operating system | manages the memory of all of them | qualified pass: Intel [older](/os/sha256-91fd5d69ccee3e5ea4f2aeb8c9b632c4358c4ecfc29ba1aa6fb1e402af209829.md) and [newer](/os/sha256-3bb7d262416f47db06855d7b7cf7d380538747206014b3c0adcddfef9b7c4ef2.md) build, and [AMD](/os/sha256-c85866a6d545383b7dfd3d8b87196b441a6db420074e7d63ba67bf1b8025785b.md) |
 
-The mesh between the two CVMs is a **WireGuard tunnel with an RA-TLS mTLS layer
-on top**, admitted through a Headscale control plane — see
-`dstack-vpc.md`.
+<a id="5-the-two-things-to-keep-watching"></a>
 
----
+## what could carry it out
 
-## 3. The cleartext hot path
+- **logs.** every line these programs print is sent to near.ai's telemetry server, [with nothing removed](/images/docker.io/otel/opentelemetry-collector-contrib/sha256-e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea.md). your text stays in only if they never print it. request logging is off, but some error and crash paths can print pieces of a request. the engine pages list them.
+- **near.ai's operators.** on the Intel machines, someone with the deployment credential can [change what runs](/images/docker.io/nearaidev/compose-manager/sha256-ae4332fdb0bfccf6410bc153a58d0b72a596a989cbb98fd5b6461fe32e079814.md). a signed log records deployments, but not the settings passed in. it keeps seven days, so it often no longer shows what started a program.
+- **crashes on the AMD machines.** if a program crashes there, its memory [can be saved](/os/sha256-c85866a6d545383b7dfd3d8b87196b441a6db420074e7d63ba67bf1b8025785b.md) to the machine's encrypted disk. that can include your message.
+- **image generation.** the current setup file tells the FLUX service not to keep images. the signed log [doesn't show](/manifests/nearai/cvm-compose-files/prod/pack-small-models-7gpu/sha256-3b751cb607d4f35d7165290d0277d3d4bf3af9d38a6f0a8a72aa8aa859a57ccd.md) that the running service was started from that file. if it wasn't, images stay on the machine's disk. chat is not affected.
+- **conversations near.ai saved.** near.ai used to offer an API that kept conversations in a database outside the enclave. [its docs](https://docs.near.ai/cloud/guides/stateless-responses#retired-apis) now say that is retired, and that older records were not deleted by the change. this has not been audited. teemoon doesn't use that API.
+- **web search on the server.** `vllm-proxy-rs` can send search queries to Brave when a request asks for it. teemoon doesn't ask for it.
 
-This is the sequence a single chat message follows. Two cases matter, because
-plaintext lives in very different places depending on whether E2EE is in force.
+## two kinds of machine
 
-### 3a. E2EE path — what teemoon actually uses
+| | Intel TDX | AMD SEV-SNP |
+|---|---|---|
+| **what the hardware report covers** | the management programs. the model programs are named in a signed log | [the programs too](/manifests/measured/sha256-bb15e303803c9c6b075b26ae49527acd86993d3683d8e71ae58378c13eeb7ec9.md), by exact build |
+| **can programs be swapped while it runs?** | yes, with the credential above | there is no deployment service to do it |
+| **weak point** | the signed log | the report doesn't show which service released the machine's keys |
 
-```
-[your device]  compose plaintext prompt
-      │        encrypt each field with XChaCha20-Poly1305 to an Ed25519 key
-      │        that is cryptographically bound to the model node's TDX quote
-      ▼
-   CIPHERTEXT ──TLS──▶ cvm-ingress ──▶ cloud-api ──WireGuard+mTLS──▶ model node
-                       (ciphertext)     (ciphertext,                  (ciphertext
-                                         forwards E2EE headers)         in transit)
-                                                                          │
-                                              inner nginx (terminates transport TLS;
-                                              body still E2EE/OHTTP ciphertext)
-                                                                          │
-                                                        vllm-proxy-rs DECRYPTS here
-                                                                          ▼
-                                                                    ▶▶ PLAINTEXT ◀◀
-                                                                        SGLang
-                                                                   (inference runs on
-                                                                    plaintext, in-enclave)
-                                                                          │
-                                              response signed + re-encrypted to your key
-                                                                          ▼
-   CIPHERTEXT ◀────────────────────── back along the same hops ──────────┘
-      │
-[your device]  decrypt · verify response signature (advisory)
-```
+the Kimi machines are AMD. their engine [can reach the internet](/manifests/measured/sha256-64d4fba448bf8e93121e49790c04d8644a786567df4758b3926225a8b02cbeca.md), and its usage reports to the vLLM project are not switched off.
 
-**Plaintext exists in exactly two places on this path:** your device, and — inside
-the model node, *behind* the inner nginx — `vllm-proxy-rs` after it decrypts and
-`SGLang`. The whole gateway CVM and the inner nginx see only ciphertext: nginx
-terminates the transport TLS, but the E2EE/OHTTP payload stays sealed to the model
-key until the proxy decrypts it, and none of those hops hold the key. This is why
-the gateway-side findings do not touch message content for teemoon.
+## can a request from outside take over a server?
 
-### 3b. Degraded (non-E2EE) path — teemoon avoids this
+in november 2026 an attacker ran code inside one near.ai inference server, through its engine, and could see requests in progress, encrypted ones included. see [the incident](/incidents/2026-11-06-nearai-sglang.md). near.ai closed that hole.
 
-If a request is *not* E2EE (a different client, or a teemoon send to an
-unattested provider the user configured — the fail-open cold-start window is
-closed, see the [client review](teemoon-ios-plaintext-audit.md)), the picture changes:
+[a reading of the code](outside-requests.md) on 31 december found no way for an outside request to reach an engine's controls through the proxy. that doesn't prove there is none.
 
-```
-[device] PLAINTEXT ──TLS──▶ cvm-ingress ──▶ cloud-api ──mesh──▶ model node ──▶ SGLang
-                            (plaintext,      (plaintext,        (WireGuard-        (plaintext)
-                             TLS-terminated)  pass-through)      wrapped, but
-                                                                 gateway-readable
-                                                                 content)
-```
+## not covered
 
-Now plaintext transits **cvm-ingress and cloud-api** as well. Both are audited to
-treat it as opaque pass-through bytes and to keep it out of logs/telemetry/disk —
-but this is the path where the gateway components' content-handling matters, and
-where the mesh's confidentiality is truly load-bearing.
-
----
-
-## 4. Where cleartext could leak — and the answer per hop
-
-For each place plaintext (or, off the E2EE path, gateway-readable content) exists,
-the audit asks: does it reach a log, a disk, a database, a telemetry exporter, or
-a network destination other than the legitimate next hop? Full evidence is in each
-image's file; the one-line answers:
-
-| Hop (plaintext present) | Could it leak? | Verdict | Detail |
-|---|---|---|---|
-| teemoon (device) | Logs / at-rest store / egress / renderer / URL cache | QUALIFIED-PASS (1 HIGH fixed pre-publish; 1 MEDIUM — the near.ai key at rest in the shared URL cache, found by running 1.0.2 — fixed in 1.0.3 and measured closed, again at 1.0.4; 2 LOW, both since 1.0: user-edited system prompt in UserDefaults, and reply text in three unfenced log statements, found at 1.0.4; 1 INFO at 1.0.4: a truncated key hash in a saved model list) | A **no-tap markdown-image auto-fetch** in the transcript renderer, driven by assistant-authored content, could have exfiltrated reply-side plaintext over a URLSession outside the E2EE transport — found and fixed pre-publish (renderer `imageURL` strip + a non-fetching attachment loader). At-rest store **and** the FTS search sidecar are encrypted (`completeUnlessOpen`) + backup-excluded; no telemetry SDKs; key copy confined to a concealed, expiring pasteboard. The Siri/Shortcuts entry fails closed (`RequestLLMIntent` → `session.sendPolicy`, teemoon-ios `846dc5c`). Residual by design: an unattested provider is plaintext by definition. Pinned to App Store 1.0.3 (`7edcb55`); the device has its own map, method and per-release pages under [`/client/`](/client/ARCHITECTURE.md) | [teemoon iOS client](/notes/teemoon-ios-plaintext-audit.md) · [client map](/client/ARCHITECTURE.md) |
-| cvm-ingress (degraded only) | Access logs / body spool | PRIVATE (qualified) | Logs are metadata-only; but request bodies >16 KB transiently spool to nginx temp files (`proxy_request_buffering` left on) | cvm-ingress |
-| cloud-api (degraded only) | Logs / persistence | PRIVATE (stateless) / LEAKS (stateful) | Stateless `/v1/chat/completions` stores no content; stateful `/v1/responses` persisted to external Postgres and ignored `store:false` (changed since, according to near.ai, see section 5) (teemoon never calls it) | cloud-api — gateway-side, out of this repo's scope rule |
-| mesh (transit) | Capture / weak admission | PRIVATE (structural caveats) | WireGuard+mTLS, no content logged; caveats are peer-admission and a pre-send app_id check | dstack-vpc |
-| vllm-proxy-rs (decrypts) | Logs / cache / egress | PRIVATE (2 opt-in egress) | Content-free logs/cache by construction; Fusion + Brave widen egress only when opted in | [inference-proxy](/images/docker.io/nearaidev/vllm-proxy-rs/sha256-b183677a5d32267539b9b21ec45327a4f3be0a013afeb608c68c4d76e9472e36.md) |
-| SGLang (the model) | Request logging / disk / egress | PRIVATE at deployed flags | Request logging off, KV cache RAM-only; 2 rare content-bearing log lines (watchdog stall, tool-parser warning) | [sglang](/images/docker.io/lmsysorg/sglang/sha256-aac6b242680daeb74d2ab1d85f70575357552d7d165d2e5d30eb362797db54a1.md) |
-| compose-manager | Deploys the above | COMPROMISABLE by credentialed operator | Never sees messages, but a caller `env` map is applied un-attested; reachability gated by `allowed_envs` | [compose-manager](/images/docker.io/nearaidev/compose-manager/sha256-b487f39160e9a53c3d98943a9c709d28e12babef75e0bb5a6cd5692abc8b2db6.md) |
-
-The **manifest layer** ([`manifests.md`](/manifests/nearai/cvm-compose-files/prod/GLM-5.1-SGL-AWQ-TP4/sha256-eb00b404e3218e2e8c8ab8da5845af10ce79929fd232fe8ac3d2f688582817be.md)) is what makes the "yellow"
-boxes trustworthy: the launch flags and logging levels that would flip a
-plaintext-handler into a plaintext-*logger* are literal and hardware-measured, and
-the env vars an operator can change without breaking the measurement (`allowed_envs`)
-are audited not to include a content-logging switch.
-
----
-
-## 5. The two things to keep watching
-
-Distilled from the whole path (details in the per-image files):
-
-1. **Telemetry is the thin part.** Container stdout/stderr of every
-   plaintext-handling service is shipped off-box to Datadog (`us3`, a US SaaS) and
-   near.ai's telemetry gateway. Privacy therefore rests not on "logs stay in the
-   box" (they don't) but on those services **never printing message content** —
-   which is verified, and which an operator can't change without altering the
-   hardware measurement. Any future `debug!(body)` or `--log-requests` inside these
-   services would silently exfiltrate to a third party.
-2. **Saved conversations (updated 2026-12-31).** near.ai used to keep conversations
-   sent through `/v1/responses` and `/v1/conversations` in a database outside the
-   TEE. [Its docs](https://docs.near.ai/cloud/guides/stateless-responses#retired-apis)
-   now say `/v1/conversations` is retired, `/v1/responses` no longer stores
-   conversations, and records saved earlier were not deleted by the change. We have
-   not checked this ourselves. teemoon calls neither.
+- **the gateway.** it has no key to open a sealed message, so it is not audited here. messages sent without end-to-end encryption are readable there.
+- **anything newer.** near.ai updates its servers often. a build with no page has not been audited, and teemoon shows no audit link for it.
